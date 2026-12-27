@@ -1,0 +1,8 @@
+{
+  "name": "11",
+  "description": "StudyOrbit is a personal AI study planner for students of all classes and exams, with custom exam routines, focus timer, and offline progress tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "StudyOrbit — Study Planner for All Classes",
+  "short_name": "StudyOrbit",
+  "description": "StudyOrbit is a personal AI study planner for students of all classes and exams, with custom exam routines, focus timer, and offline progress tracking.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#08111f",
+  "theme_color": "#0b1324",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
