@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo } from '../data/studySystem';
+import { Capacitor } from '@capacitor/core';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
 import { apiUrl } from '../utils/api';
 
@@ -508,12 +509,25 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-    } catch {
+    } catch (err) {
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
       mediaRecorderRef.current = null;
       setRecording(false);
-      setStatusError('Microphone recording failed or permission was denied. Allow access or upload an audio file.');
+      const errName = err instanceof DOMException || err instanceof Error ? err.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setStatusError(
+          Capacitor.isNativePlatform()
+            ? 'Microphone permission was denied. To enable voice recording, go to Android Settings > Apps > StudyOrbit > Permissions > Microphone and choose Allow, or upload an audio file instead.'
+            : 'Microphone permission was denied. Allow microphone access in your browser site settings, or upload an audio file instead.'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setStatusError('No microphone was detected on this device. You can upload an audio file instead.');
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        setStatusError('Microphone is currently in use by another app. Close it and try again, or upload an audio file instead.');
+      } else {
+        setStatusError('Microphone recording failed. Please check microphone access in Android Settings or upload an audio file.');
+      }
     }
   };
 
