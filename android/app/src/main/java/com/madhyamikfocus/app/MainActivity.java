@@ -17,26 +17,26 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(StudyAlarmPlugin.class);
         super.onCreate(savedInstanceState);
-        applyDarkEdgeToEdgeSystemBars();
+        applyEdgeToEdgeSystemBars();
         AlarmNotificationHelper.ensureNotificationChannels(this);
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        applyDarkEdgeToEdgeSystemBars();
+        applyEdgeToEdgeSystemBars();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
-            applyDarkEdgeToEdgeSystemBars();
+            applyEdgeToEdgeSystemBars();
         }
     }
 
     @SuppressWarnings("deprecation")
-    private void applyDarkEdgeToEdgeSystemBars() {
+    private void applyEdgeToEdgeSystemBars() {
         Window window = getWindow();
         if (window == null) {
             return;
@@ -44,8 +44,8 @@ public class MainActivity extends BridgeActivity {
 
         WindowCompat.setDecorFitsSystemWindows(window, false);
 
-        int topBarColor = Color.parseColor("#08111F");
-        int legacyNavBarColor = Color.parseColor("#070F1C");
+        int topBarColor = Color.parseColor("#F7F8FA");
+        int legacyNavBarColor = Color.parseColor("#FFFFFF");
 
         View decorView = window.getDecorView();
         decorView.setBackgroundColor(topBarColor);
@@ -68,8 +68,8 @@ public class MainActivity extends BridgeActivity {
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
         if (controller != null) {
             controller.show(WindowInsetsCompat.Type.systemBars());
-            controller.setAppearanceLightStatusBars(false);
-            controller.setAppearanceLightNavigationBars(false);
+            controller.setAppearanceLightStatusBars(true);
+            controller.setAppearanceLightNavigationBars(true);
         }
     }
 }

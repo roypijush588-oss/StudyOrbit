@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#0B1424</color>
-    <color name="colorPrimaryDark">#08111F</color>
-    <color name="colorAccent">#3474F4</color>
-    <color name="systemBarBg">#08111F</color>
-    <color name="navBarBg">#070F1C</color>
-    <color name="appWindowBg">#08111F</color>
+    <color name="colorPrimary">#FFFFFF</color>
+    <color name="colorPrimaryDark">#F7F8FA</color>
+    <color name="colorAccent">#2C46C9</color>
+    <color name="systemBarBg">#F7F8FA</color>
+    <color name="navBarBg">#FFFFFF</color>
+    <color name="appWindowBg">#F7F8FA</color>
 </resources>

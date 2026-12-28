@@ -1,33 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
+  BarChart3,
   BellRing,
-  BookOpen,
   CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
-  Coffee,
-  Dumbbell,
-  GraduationCap,
+  House,
+  Lightbulb,
+  ListChecks,
   MessageSquareText,
-  Moon,
-  MoreVertical,
+  MoreHorizontal,
+  Pencil,
   Play,
   Plus,
   Settings,
-  Sparkles,
   Square,
+  Timer,
   Trash2,
-  Volume2,
+  X,
 } from 'lucide-react';
 import {
   DAY_ORDER,
   DayKey,
   DayPlanData,
   RoutineSlot,
-  SlotCategory,
   WEEKLY_SYSTEM,
   getTodayDayKey,
 } from './data/studySystem';
@@ -224,29 +221,11 @@ const computeTaskTriggerMillis = (dateISO: string, timeHHmm?: string): number | 
   return Number.isFinite(ms) ? ms : null;
 };
 
-const getBatteryCompletionVars = (percent: number): React.CSSProperties => {
-  const p = Math.max(0, Math.min(100, percent));
-  // Smooth battery-indicator hue: 0% vibrant red (2deg) -> 50% vivid gold (45deg) -> 100% emerald green (146deg)
-  const hue = p <= 50 ? 2 + (p / 50) * 43 : 45 + ((p - 50) / 50) * 101;
-  const h = Math.round(hue * 10) / 10;
-  const sat = p <= 50 ? 96 : 92;
-  const fgLight = p <= 35 ? 65 : p <= 75 ? 60 : 57;
-  const bgAlpha = p === 100 ? 0.25 : p === 0 ? 0.23 : 0.21;
-  const borderAlpha = p === 100 ? 0.65 : p === 0 ? 0.54 : 0.46;
-  const glow =
-    p >= 80
-      ? `0 0 12px hsla(${h}, 95%, 54%, ${p === 100 ? 0.38 : 0.22})`
-      : p === 0
-        ? `0 0 8px hsla(${h}, 95%, 56%, 0.2)`
-        : 'none';
 
-  return {
-    '--bat-fg': `hsl(${h}, ${sat}%, ${fgLight}%)`,
-    '--bat-bg': `hsla(${h}, ${sat}%, 52%, ${bgAlpha})`,
-    '--bat-border': `hsla(${h}, 96%, 64%, ${borderAlpha})`,
-    '--bat-bar': `linear-gradient(90deg, hsl(${Math.max(2, h - 12)}, ${sat}%, 52%), hsl(${h}, ${sat}%, 58%))`,
-    '--bat-glow': glow,
-  } as React.CSSProperties;
+const getToneVars = (percent: number): React.CSSProperties => {
+  const p = Math.max(0, Math.min(100, percent));
+  const tone = p >= 80 ? 'var(--done)' : p >= 40 ? 'var(--warn)' : p > 0 ? 'var(--margin)' : 'var(--faint)';
+  return { '--tone': tone } as React.CSSProperties;
 };
 
 const dayDiff = (date: string): number => {
@@ -457,39 +436,12 @@ const loadInitialTimerSnapshot = (): InitialTimerResolved => {
 
 function BrandLogo() {
   return (
-    <div className="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 64 64" fill="none">
-        <defs>
-          <linearGradient id="so-brand-swoosh" x1="11.5" y1="32" x2="52.5" y2="32" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#93c5fd" stopOpacity="0.1" />
-            <stop offset="48%" stopColor="#ffffff" stopOpacity="0.95" />
-            <stop offset="100%" stopColor="#a5f3fc" stopOpacity="1" />
-          </linearGradient>
-        </defs>
-        <g transform="rotate(-30 32 32)">
-          <ellipse cx="32" cy="32" rx="20.5" ry="8.5" stroke="#bfdbfe" strokeOpacity="0.45" strokeWidth="3.6" />
-        </g>
-        <circle cx="32" cy="32" r="8.8" fill="#ffffff" />
-        <g transform="rotate(-30 32 32)">
-          <path d="M 11.5 32 A 20.5 8.5 0 0 0 52.5 32" stroke="url(#so-brand-swoosh)" strokeWidth="4.2" strokeLinecap="round" />
-        </g>
-        <circle cx="49.75" cy="21.75" r="5.8" fill="#67e8f9" fillOpacity="0.32" />
-        <circle cx="49.75" cy="21.75" r="3.6" fill="#67e8f9" />
-      </svg>
-    </div>
+    <svg className="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <ellipse cx="16" cy="16" rx="14" ry="7" transform="rotate(-32 16 16)" stroke="currentColor" strokeWidth="2" />
+      <circle cx="16" cy="16" r="5" fill="currentColor" />
+      <circle cx="27" cy="7.5" r="3" style={{ fill: 'var(--margin)' }} />
+    </svg>
   );
-}
-
-function SlotIcon({ category, title }: { category: SlotCategory; title: string }) {
-  const lower = title.toLowerCase();
-  if (lower.includes('workout')) return <Dumbbell size={18} />;
-  if (lower.includes('sleep')) return <Moon size={18} />;
-  if (category === 'routine' || category === 'health') return <Activity size={18} />;
-  if (category === 'tuition') return <GraduationCap size={18} />;
-  if (category === 'break') return <Coffee size={18} />;
-  if (category === 'error') return <AlertTriangle size={18} />;
-  if (category === 'recall' || category === 'prep') return <Sparkles size={18} />;
-  return <BookOpen size={18} />;
 }
 
 const WHEEL_ITEM_HEIGHT = 56;
@@ -620,9 +572,9 @@ function WeekBars({ sessions }: { sessions: FocusSession[] }) {
     <div className="week-bars">
       {dates.map((d, i) => {
         const dayIndex = new Date(`${d}T12:00:00`).getDay();
-        const barHeight = Math.max(3, (vals[i] / max) * 78);
+        const barHeight = Math.max(3, (vals[i] / max) * 96);
         return (
-          <div className="week-bar-wrap" key={d}>
+          <div className={`week-bar-wrap ${d === today ? 'today' : ''}`} key={d}>
             <div className="week-val">{vals[i] ? minsText(vals[i]) : ''}</div>
             <div className="week-bar" style={{ height: `${barHeight}px` }} />
             <div className="week-label">{labels[dayIndex]}</div>
@@ -645,41 +597,25 @@ function TaskItemRow({
   onDelete: (id: number) => void;
 }) {
   return (
-    <div className={`task ${task.done ? 'done' : ''}`}>
+    <div className={`row ${task.done ? 'done' : ''}`}>
       <input
         type="checkbox"
         checked={task.done}
         onChange={(e) => onToggle(task.id, e.target.checked)}
-        aria-label="Mark task completed"
+        aria-label={`Mark ${task.title} completed`}
       />
-      <div className="task-main">
-        <div className="task-name">{task.title}</div>
-        <div className="task-meta">
+      <div className="row-main">
+        <div className="row-title">{task.title}</div>
+        <div className="row-meta">
           {task.subject}
-          {task.time ? ` · ${formatTime12h(task.time)}` : ''} · {task.duration} min ·{' '}
-          {fmtDate(task.date)}
+          {task.time ? `, ${formatTime12h(task.time)}` : ''}, {task.duration} min, {fmtDate(task.date)}
         </div>
       </div>
-      <span className={`tag ${task.done ? 'teal' : ''}`}>
-        {task.done ? 'Done' : 'Planned'}
-      </span>
-      <button
-        type="button"
-        className="text-link"
-        onClick={() => onEdit(task)}
-        title="Edit task"
-        aria-label={`Edit ${task.title}`}
-      >
-        ✎
+      <button type="button" className="icon-btn" onClick={() => onEdit(task)} title="Edit task" aria-label={`Edit ${task.title}`}>
+        <Pencil size={16} />
       </button>
-      <button
-        type="button"
-        className="text-link"
-        onClick={() => onDelete(task.id)}
-        title="Delete task"
-        aria-label={`Delete ${task.title}`}
-      >
-        ✕
+      <button type="button" className="icon-btn danger" onClick={() => onDelete(task.id)} title="Delete task" aria-label={`Delete ${task.title}`}>
+        <Trash2 size={16} />
       </button>
     </div>
   );
@@ -2332,10 +2268,51 @@ export default function App() {
     }));
   };
 
-  const crumbLabel =
-    activePage === 'chat'
-      ? 'Workspace / Routine Chat'
-      : `Workspace / ${activePage[0].toUpperCase() + activePage.slice(1)}`;
+  const NAV_ITEMS: { id: PageId; label: string; Icon: typeof House }[] = [
+    { id: 'overview', label: 'Home', Icon: House },
+    { id: 'planner', label: 'Plan', Icon: ListChecks },
+    { id: 'timer', label: 'Timer', Icon: Timer },
+    { id: 'chat', label: 'Chat', Icon: MessageSquareText },
+    { id: 'routine', label: 'Routine', Icon: CalendarDays },
+    { id: 'analytics', label: 'Progress', Icon: BarChart3 },
+    { id: 'updates', label: 'Tips', Icon: Lightbulb },
+    { id: 'settings', label: 'Settings', Icon: Settings },
+  ];
+  const primaryNav = NAV_ITEMS.slice(0, 4);
+  const moreNav = NAV_ITEMS.slice(4);
+  const moreActive = moreNav.some((item) => item.id === activePage);
+
+  const renderNavButton = ({ id, label, Icon }: (typeof NAV_ITEMS)[number]) => (
+    <button
+      key={id}
+      type="button"
+      className={`nav-btn ${activePage === id ? 'active' : ''}`}
+      aria-current={activePage === id ? 'page' : undefined}
+      onClick={() => navigate(id)}
+    >
+      <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
+      <span>{label}</span>
+    </button>
+  );
+
+  const todayLong = new Date(`${today}T12:00:00`).toLocaleDateString('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  });
+  const extraTaskRate = totalTasksCount > 0 ? Math.round((doneCount / totalTasksCount) * 100) : 0;
+
+  const renderMetrics = (items: { label: string; value: React.ReactNode; note: string; tone?: number }[]) => (
+    <dl className="metrics">
+      {items.map((m) => (
+        <div className="metric" key={m.label} style={m.tone === undefined ? undefined : getToneVars(m.tone)}>
+          <dt>{m.label}</dt>
+          <dd className={m.tone === undefined ? '' : 'toned'}>{m.value}</dd>
+          <dd className="metric-note">{m.note}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 
   const renderSlotRow = (
     slot: RoutineSlot,
@@ -2346,701 +2323,321 @@ export default function App() {
   ) => {
     const done = Boolean(checks[slot.id]);
     return (
-      <div
-        key={slot.id}
-        className={`timeline-row ${done ? 'done' : ''} ${statusBadge === 'now' ? 'is-now' : ''}`}
-      >
-        <button
-          type="button"
-          className={`check-circle ${done ? 'checked' : ''}`}
-          onClick={() => toggleRoutineSlot(dateISO, dayKey, slot.id)}
-          aria-label={`Mark ${slot.title} completed`}
-        >
-          {done && <Check size={14} strokeWidth={3} />}
-        </button>
-        <div className="time-stack">
-          <span className="time-start">{slot.start}</span>
-          <span className="time-end">{slot.end || ''}</span>
+      <div key={slot.id} className={`slot ${done ? 'done' : ''} ${statusBadge === 'now' ? 'is-now' : ''}`}>
+        <div className="slot-time">
+          <span>{slot.start}</span>
+          <small>{slot.end || ''}</small>
         </div>
-        <div className={`slot-icon-box ${slot.category}`}>
-          <SlotIcon category={slot.category} title={slot.title} />
+        <div className="slot-body">
+          <button
+            type="button"
+            className={`check ${done ? 'checked' : ''}`}
+            onClick={() => toggleRoutineSlot(dateISO, dayKey, slot.id)}
+            aria-pressed={done}
+            aria-label={`Mark ${slot.title} completed`}
+          >
+            {done && <Check size={14} strokeWidth={3} />}
+          </button>
+          <div className="row-main">
+            <div className="row-title">{slot.title}</div>
+            <div className="row-meta">{slot.meta}</div>
+          </div>
+          {statusBadge === 'now' && <span className="tag now">Now</span>}
+          {statusBadge === 'next' && <span className="tag accent">Next</span>}
+          {statusBadge === 'missed' && !done && <span className="tag warn">Missed</span>}
         </div>
-        <div className="slot-main">
-          <div className="slot-title">{slot.title}</div>
-          <div className="slot-meta">{slot.meta}</div>
-        </div>
-        {statusBadge === 'now' && <span className="tag teal">Now</span>}
-        {statusBadge === 'next' && <span className="tag">Next</span>}
-        {statusBadge === 'missed' && !done && <span className="tag amber">Missed</span>}
       </div>
     );
+  };
+
+  const soundRow = (
+    id: string,
+    name: string,
+    tag: string,
+    sub: string,
+    onSelect: () => void,
+    onPreview: () => void
+  ) => {
+    const isSelected = selectedAlarmSoundId === id;
+    const isPlaying = previewingSoundId === id;
+    return (
+      <div key={id} className={`sound-row ${isSelected ? 'active' : ''}`}>
+        <button type="button" role="radio" aria-checked={isSelected} className="sound-select" onClick={onSelect}>
+          <span className="sound-radio" />
+          <span className="row-main">
+            <span className="row-title">
+              {name} <span className="tag">{tag}</span>
+            </span>
+            <span className="row-meta">{sub}</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onPreview}
+          aria-label={isPlaying ? `Stop ${name}` : `Preview ${name}`}
+        >
+          {isPlaying ? <Square size={15} /> : <Play size={15} />}
+        </button>
+      </div>
+    );
+  };
+
+  const closeTaskModal = () => {
+    setEditingTaskId(null);
+    setAddTaskModalOpen(false);
   };
 
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="brand">
+        <button type="button" className="brand" onClick={() => navigate('overview')}>
           <BrandLogo />
-          <div>
-            <div className="brand-name">StudyOrbit</div>
-            <div className="brand-sub">
-              {hasCustomExamPlan ? effectiveExamName.toUpperCase() : 'ALL CLASSES · ANY EXAM'}
-            </div>
-          </div>
-        </div>
-        <div className="nav-label">Menu</div>
-        <nav className="nav" aria-label="Main navigation">
-          <button
-            type="button"
-            className={`nav-btn ${activePage === 'overview' ? 'active' : ''}`}
-            aria-current={activePage === 'overview' ? 'page' : undefined}
-            onClick={() => navigate('overview')}
-          >
-            <span className="nav-ico">⌂</span>Home
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activePage === 'planner' ? 'active' : ''}`}
-            aria-current={activePage === 'planner' ? 'page' : undefined}
-            onClick={() => navigate('planner')}
-          >
-            <span className="nav-ico">▦</span>Plan
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activePage === 'timer' ? 'active' : ''}`}
-            aria-current={activePage === 'timer' ? 'page' : undefined}
-            onClick={() => navigate('timer')}
-          >
-            <span className="nav-ico">◷</span>Timer
-          </button>
-          <div className="nav-item-with-menu" ref={desktopMenuRef}>
-            <button
-              type="button"
-              className={`nav-btn ${activePage === 'chat' ? 'active' : ''}`}
-              aria-current={activePage === 'chat' ? 'page' : undefined}
-              onClick={() => navigate('chat')}
-            >
-              <span className="nav-ico" aria-hidden="true">
-                <MessageSquareText size={15} />
-              </span>
-              <span>Chat</span>
-            </button>
-            <button
-              type="button"
-              className={`nav-more-btn ${topMenuOpen || activePage === 'settings' || activePage === 'routine' ? 'active' : ''}`}
-              title="More options"
-              aria-label="More options"
-              aria-haspopup="menu"
-              aria-expanded={topMenuOpen}
-              onClick={() => setTopMenuOpen((open) => !open)}
-            >
-              <MoreVertical size={16} aria-hidden="true" />
-            </button>
-            {topMenuOpen && (
-              <div className="top-menu-dropdown sidebar-menu-dropdown" role="menu" aria-label="More options">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`top-menu-item ${activePage === 'routine' ? 'active' : ''}`}
-                  aria-current={activePage === 'routine' ? 'page' : undefined}
-                  onClick={() => navigate('routine')}
-                >
-                  <CalendarDays size={16} aria-hidden="true" />
-                  <span>Routine</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`top-menu-item ${activePage === 'settings' ? 'active' : ''}`}
-                  aria-current={activePage === 'settings' ? 'page' : undefined}
-                  onClick={() => navigate('settings')}
-                >
-                  <Settings size={16} aria-hidden="true" />
-                  <span>Settings</span>
-                </button>
-              </div>
-            )}
-          </div>
+          <span className="brand-name">StudyOrbit</span>
+        </button>
+        <nav className="side-nav" aria-label="Main navigation" ref={desktopMenuRef}>
+          {primaryNav.map(renderNavButton)}
+          <div className="nav-gap" />
+          {moreNav.map(renderNavButton)}
         </nav>
-        <div className="side-bottom">
-          <div className={`offline-chip ${isOnline ? 'online' : 'offline'}`}>
-            <span className="dot" />
-            <span>{isOnline ? 'Online · Offline-ready' : 'Offline · Saved locally'}</span>
-          </div>
+        <div className={`net ${isOnline ? 'online' : 'offline'}`}>
+          <span className="dot" />
+          {isOnline ? 'Online, works offline too' : 'Offline, saved on this device'}
         </div>
       </aside>
 
       <main className={`main ${activePage === 'chat' ? 'main-chat' : ''}`}>
-        <header className="topbar">
-          <div className="crumb">{crumbLabel}</div>
-        </header>
-
-        {/* Overview */}
+        {/* Home */}
         <section className={`page ${activePage === 'overview' ? 'active' : ''}`}>
-          <div className="hero">
-            <div className="hero-left">
-              <div className="eyebrow">
-                {hasCustomExamPlan && effectiveExamStartDate
-                  ? `Your exam journey · ${effectiveExamStartDate.slice(0, 4)}`
-                  : 'StudyOrbit · AI Planner'}
-              </div>
-              <h1>Make every study session count.</h1>
+          <header className="page-head home-head">
+            <div>
+              <h1>{todayLong}</h1>
               <p>
                 {hasCustomExamPlan
-                  ? `Your personal space to plan chapters, stay consistent and prepare for ${effectiveExamName || 'your exams'}.`
-                  : 'No routine or exam dates yet. Ask AI in Chat to generate your personalized study plan.'}
+                  ? `Preparing for ${effectiveExamName || 'your exams'}.`
+                  : 'No exam dates yet. Ask the chat to build your study plan.'}
               </p>
             </div>
-            <div className="hero-right">
-              {effectiveExamStartDate && rawDaysToFirstExam !== null ? (
-                <>
-                  <div className="count-num">{rawDaysToFirstExam < 0 ? 'Done' : daysToFirstExam}</div>
-                  <div>
-                    <div className="count-label">
-                      {rawDaysToFirstExam < 0
-                        ? 'Exam completed'
-                        : rawDaysToFirstExam === 0
-                          ? 'Exam day!'
-                          : 'Days to first paper'}
-                    </div>
-                    <div className="count-date">{formatExamLongDate(effectiveExamStartDate)}</div>
-                    <button
-                      type="button"
-                      className="hero-exam-btn"
-                      onClick={() => setExamPlanModalOpen(true)}
-                    >
-                      Change exam date
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="count-num">—</div>
-                  <div>
-                    <div className="count-label">No exam dates yet</div>
-                    <div className="count-date">Ask AI to build your plan</div>
-                    <button
-                      type="button"
-                      className="hero-exam-btn"
-                      onClick={() => navigate('chat')}
-                    >
-                      Ask AI in Chat
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="grid stats">
-            <div className="stat">
-              <div className="stat-head">
-                Study time · this week <span className="stat-icon">◷</span>
-              </div>
-              <div className="stat-value">{minsText(weekMinutes)}</div>
-              <div className="stat-note">Recorded focus sessions</div>
-            </div>
-            <div className="stat">
-              <div className="stat-head">
-                Tasks completed <span className="stat-icon">✓</span>
-              </div>
-              <div
-                className="stat-value battery-pct"
-                style={getBatteryCompletionVars(todayRoutineRate)}
-              >
-                {todayRoutineRate}%
-              </div>
-              <div className="stat-note">
-                {todayRoutineTotal > 0
-                  ? `${todayRoutineDone} of ${todayRoutineTotal} routine blocks`
-                  : 'No routine yet'}
-              </div>
-            </div>
-            <div className="stat">
-              <div className="stat-head">
-                Today&apos;s focus <span className="stat-icon">◎</span>
-              </div>
-              <div className="stat-value">{minsText(todaysFocusMinutes)}</div>
-              <div className="stat-note">Completed timer sessions</div>
-            </div>
-            <div className="stat">
-              <div className="stat-head">
-                Next exam <span className="stat-icon">⌁</span>
-              </div>
-              <div className="stat-value">{currentExam ? currentExam.subject : 'Not set'}</div>
-              <div className="stat-note">
-                {currentExam ? fmtDate(currentExam.date) : 'Ask AI to add dates'}
-              </div>
-            </div>
-          </div>
-
-          {nextSecondaryExam && (() => {
-            const diff = dayDiff(nextSecondaryExam.date);
-            return (
-              <div className="overview-secondary-strip">
-                <div className="overview-secondary-left">
-                  <span className="tag amber">Secondary test</span>
-                  <div className="overview-secondary-text">
-                    <strong>{nextSecondaryExam.title}</strong> · {nextSecondaryExam.subject} ·{' '}
-                    {fmtDate(nextSecondaryExam.date)}
-                  </div>
-                </div>
-                <div className="overview-secondary-right">
-                  <span className="overview-secondary-days">
-                    {diff === 0 ? 'Today' : `${diff}d left`}
+            {effectiveExamStartDate && rawDaysToFirstExam !== null ? (
+              <div className="countdown">
+                <strong>{rawDaysToFirstExam < 0 ? 'Done' : daysToFirstExam}</strong>
+                <div>
+                  <span>
+                    {rawDaysToFirstExam < 0
+                      ? 'Exam completed'
+                      : rawDaysToFirstExam === 0
+                        ? 'Exam day!'
+                        : `day${daysToFirstExam === 1 ? '' : 's'} to the first paper`}
                   </span>
-                  <button
-                    type="button"
-                    className="text-link"
-                    onClick={() => navigate('routine')}
-                  >
-                    View all ({sortedSecondaryExams.length}) →
+                  <span className="row-meta">{formatExamLongDate(effectiveExamStartDate)}</span>
+                  <button type="button" className="link" onClick={() => setExamPlanModalOpen(true)}>
+                    Change exam date
                   </button>
                 </div>
               </div>
-            );
-          })()}
+            ) : (
+              <button type="button" className="btn primary" onClick={() => navigate('chat')}>
+                Ask AI in Chat
+              </button>
+            )}
+          </header>
 
-          <div className="card">
-            <div className="card-head">
+          {renderMetrics([
+            { label: 'This week', value: minsText(weekMinutes), note: 'Focus time recorded' },
+            { label: 'Today’s focus', value: minsText(todaysFocusMinutes), note: 'Completed timer sessions' },
+            {
+              label: 'Routine today',
+              value: `${todayRoutineRate}%`,
+              note: todayRoutineTotal > 0 ? `${todayRoutineDone} of ${todayRoutineTotal} blocks` : 'No routine yet',
+              tone: todayRoutineRate,
+            },
+            {
+              label: 'Next exam',
+              value: currentExam ? currentExam.subject : 'Not set',
+              note: currentExam ? fmtDate(currentExam.date) : 'Ask AI to add dates',
+            },
+          ])}
+
+          {nextSecondaryExam && (
+            <div className="banner">
               <div>
-                <div className="card-title">Today&apos;s study plan</div>
-                <div className="card-sub">
-                  {todayDayPlan.slots.length > 0
-                    ? `${todayDayPlan.label} — ${todayDayPlan.subtitle} (${todayDayPlan.selfStudyTarget})`
-                    : `${todayDayPlan.label} — No routine created yet`}
-                </div>
+                <strong>{nextSecondaryExam.title}</strong>
+                <span className="row-meta">
+                  {nextSecondaryExam.subject}, {fmtDate(nextSecondaryExam.date)},{' '}
+                  {dayDiff(nextSecondaryExam.date) === 0 ? 'today' : `${dayDiff(nextSecondaryExam.date)}d left`}
+                </span>
               </div>
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => {
-                  if (!hasAnyRoutine) {
-                    navigate('chat');
-                    return;
-                  }
-                  setSelectedDate(today);
-                  setCalendarAnchor(today);
-                  navigate('planner');
-                }}
-              >
-                {hasAnyRoutine ? 'Manage plan →' : 'Ask AI →'}
+              <button type="button" className="link" onClick={() => navigate('routine')}>
+                All tests ({sortedSecondaryExams.length})
               </button>
             </div>
-            <div className="task-list">
+          )}
+
+          <div className="split">
+            <div className="block">
+              <div className="block-head">
+                <div>
+                  <h2>Today’s schedule</h2>
+                  <p>
+                    {todayDayPlan.slots.length > 0
+                      ? `${todayDayPlan.subtitle} (${todayDayPlan.selfStudyTarget})`
+                      : 'No routine created yet'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    if (!hasAnyRoutine) {
+                      navigate('chat');
+                      return;
+                    }
+                    setSelectedDate(today);
+                    setCalendarAnchor(today);
+                    navigate('planner');
+                  }}
+                >
+                  {hasAnyRoutine ? 'Manage plan' : 'Ask AI'}
+                </button>
+              </div>
               {todayDayPlan.slots.length === 0 ? (
                 <div className="empty">
                   <p>
                     {hasAnyRoutine
                       ? `No routine blocks scheduled for ${todayDayPlan.label} yet.`
-                      : 'No routine yet. Tell AI your class, subjects, and free time in Chat to generate your daily routine.'}
+                      : 'Tell the chat your class, subjects and free time, and it will build your daily routine.'}
                   </p>
-                  <button
-                    type="button"
-                    className="primary-btn mt-12"
-                    onClick={() => navigate('chat')}
-                  >
-                    <Sparkles size={14} /> Ask AI to create routine
+                  <button type="button" className="btn primary" onClick={() => navigate('chat')}>
+                    Ask AI to create routine
                   </button>
                 </div>
               ) : todayOverviewSlots.length > 0 ? (
-                todayOverviewSlots.map(({ slot, isNow }) => {
-                  const done = Boolean(todayChecks[slot.id]);
-                  return (
-                    <div key={slot.id} className={`task ${done ? 'done' : ''}`}>
-                      <input
-                        type="checkbox"
-                        checked={done}
-                        onChange={() => toggleRoutineSlot(today, todayDayKey, slot.id)}
-                        aria-label={`Mark ${slot.title} completed`}
-                      />
-                      <div className="task-main">
-                        <div className="task-name">{slot.title}</div>
-                        <div className="task-meta">
-                          {slot.start}
-                          {slot.end ? ` – ${slot.end}` : ''} · {slot.meta}
-                        </div>
-                      </div>
-                      <span className={`tag ${done || isNow ? 'teal' : ''}`}>
-                        {done ? 'Done' : isNow ? 'Now' : 'Planned'}
-                      </span>
-                    </div>
-                  );
-                })
-              ) : (
-                <div className="empty">
-                  No remaining blocks for today. Open Manage plan to review earlier tasks.
+                <div className="timeline">
+                  {todayOverviewSlots.map(({ slot, isNow }) =>
+                    renderSlotRow(slot, today, todayDayKey, todayChecks, isNow ? 'now' : undefined)
+                  )}
                 </div>
+              ) : (
+                <div className="empty">No remaining blocks today. Open Manage plan to review earlier ones.</div>
               )}
             </div>
-          </div>
 
-          <div className="grid two-col mt-16">
-            <div className="card">
-              <div className="card-head">
-                <div>
-                  <div className="card-title">This week&apos;s focus</div>
-                  <div className="card-sub">Hours saved from your completed timer sessions.</div>
+            <div>
+              <div className="block">
+                <div className="block-head">
+                  <h2>Last 7 days</h2>
+                  <button type="button" className="link" onClick={() => navigate('analytics')}>
+                    Full progress
+                  </button>
                 </div>
-                <button type="button" className="text-link" onClick={() => navigate('analytics')}>
-                  Full progress →
-                </button>
+                <WeekBars sessions={weekSessions} />
               </div>
-              <WeekBars sessions={weekSessions} />
-            </div>
-
-            <div className="card">
-              <div className="card-head">
-                <div>
-                  <div className="card-title">Quick actions</div>
-                  <div className="card-sub">Jump straight into your next task.</div>
+              <div className="block">
+                <div className="shortcuts">
+                  <button type="button" className="btn primary" onClick={() => navigate('timer')}>Start focus</button>
+                  <button type="button" className="btn" onClick={() => navigate('planner')}>Study plan</button>
+                  <button type="button" className="btn" onClick={() => navigate('routine')}>Exam routine</button>
+                  <button type="button" className="btn" onClick={() => navigate('analytics')}>View progress</button>
                 </div>
-              </div>
-              <div className="grid quick-actions-grid">
-                <button type="button" className="secondary-btn" onClick={() => navigate('timer')}>
-                  ◷ Start focus
-                </button>
-                <button type="button" className="secondary-btn" onClick={() => navigate('analytics')}>
-                  ▥ View progress
-                </button>
-                <button type="button" className="secondary-btn" onClick={() => navigate('planner')}>
-                  ＋ Study plan
-                </button>
-                <button type="button" className="secondary-btn" onClick={() => navigate('routine')}>
-                  ▤ Exam routine
-                </button>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Study Planner — Routine at top, extra tasks, and Weekly/Monthly Calendar at bottom */}
+        {/* Plan */}
         <section className={`page ${activePage === 'planner' ? 'active' : ''}`}>
-          <div className="card" ref={plannerTopRef}>
-            <div className="card-head">
-              <div>
-                <div className="card-title" style={{ fontSize: '18px' }}>
-                  {activeDayPlan.label} — {activeDayPlan.slots.length > 0 ? 'Detailed Routine' : 'Study Plan'}
-                </div>
-                <div className="card-sub">
-                  {fmtDate(selectedDate)}
-                  {selectedDate === today ? ' (Today)' : ''} ·{' '}
-                  {activeDayPlan.slots.length > 0
-                    ? `${activeDayPlan.subtitle} (${activeDayPlan.selfStudyTarget})`
-                    : 'No routine scheduled yet'}
-                </div>
-              </div>
-              <span
-                className="tag battery-tag"
-                style={getBatteryCompletionVars(selectedDayProgress.percent)}
-              >
-                {selectedDayProgress.percent}% done
-              </span>
+          <header className="page-head" ref={plannerTopRef}>
+            <div>
+              <h1>{selectedDate === today ? 'Today’s plan' : `${activeDayPlan.label}’s plan`}</h1>
+              <p>
+                {activeDayPlan.label}, {fmtDate(selectedDate)}.{' '}
+                {activeDayPlan.slots.length > 0
+                  ? `${activeDayPlan.subtitle} (${activeDayPlan.selfStudyTarget})`
+                  : 'No routine scheduled yet.'}
+              </p>
             </div>
-
-            {selectedDayProgress.total > 0 && (
-              <div
-                className="plan-progress-strip"
-                aria-label="Daily task completion"
-                style={getBatteryCompletionVars(selectedDayProgress.percent)}
-              >
-                <div className="plan-progress-top">
-                  <span className="plan-progress-label">
-                    Daily completion · {selectedDayProgress.done} of {selectedDayProgress.total} tasks
-                  </span>
-                  <span className="plan-progress-pct">{selectedDayProgress.percent}%</span>
-                </div>
-                <div className="progress-track">
-                  <div
-                    className="progress-fill"
-                    style={{
-                      width: `${selectedDayProgress.percent}%`,
-                      transition: 'width 0.25s ease',
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {activeDayPlan.specialRuleTitle && (
-              <div className="update-box mb-12">
-                <div className="update-date">{activeDayPlan.specialRuleTitle}</div>
-                <p>{activeDayPlan.specialRuleText}</p>
-              </div>
-            )}
-
-            <div className="timeline-list">
-              {activeDayPlan.slots.length === 0 ? (
-                <div className="empty">
-                  <p>
-                    No routine scheduled for {activeDayPlan.label} yet. Ask AI in Chat to generate your weekly routine.
-                  </p>
-                  <button
-                    type="button"
-                    className="primary-btn mt-12"
-                    onClick={() => navigate('chat')}
-                  >
-                    <Sparkles size={14} /> Ask AI to build my routine
-                  </button>
-                </div>
-              ) : activeAndUpcomingSlots.length > 0 ? (
-                activeAndUpcomingSlots.map(({ slot, status }) =>
-                  renderSlotRow(slot, selectedDate, activeDayKey, selectedDayChecks, status)
-                )
-              ) : (
-                <div className="empty">
-                  All scheduled blocks for today have passed. Check earlier blocks below.
-                </div>
-              )}
-            </div>
-          </div>
-
-          {selectedDate === today && earlierSlots.length > 0 && (
-            <div className="card mt-16">
-              <div className="card-head" style={{ marginBottom: earlierExpanded ? '12px' : 0 }}>
-                <div>
-                  <div className="card-title">Earlier today</div>
-                  <div className="card-sub">
-                    Past time slots kept here · tap the circle anytime to mark done
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {earlierMissedCount > 0 ? (
-                    <span className="tag amber">{earlierMissedCount} missed</span>
-                  ) : (
-                    <span className="tag teal">All done</span>
-                  )}
-                  <button
-                    type="button"
-                    className="small-btn"
-                    onClick={() => setEarlierExpanded((prev) => !prev)}
-                  >
-                    {earlierExpanded ? 'Hide' : `Show (${earlierSlots.length})`}
-                  </button>
-                </div>
-              </div>
-              {earlierExpanded && (
-                <div className="timeline-list">
-                  {earlierSlots.map((slot) =>
-                    renderSlotRow(slot, selectedDate, activeDayKey, selectedDayChecks, 'missed')
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="mt-16">
-            <button type="button" className="primary-btn" onClick={openAddTaskModal}>
-              ＋ Add an extra study task
+            <button type="button" className="btn primary" onClick={openAddTaskModal}>
+              <Plus size={16} /> Add task
             </button>
-          </div>
+          </header>
 
-          {state.tasks.length > 0 && (
-            <div className="card mt-16">
-              <div className="card-head">
-                <div>
-                  <div className="card-title">Your extra saved tasks</div>
-                  <div className="card-sub">
-                    Mark tasks complete, edit details or remove them when your plan changes.
-                  </div>
-                </div>
-                <select
-                  className="task-filter-select"
-                  value={taskFilter}
-                  onChange={(e) => setTaskFilter(e.target.value as TaskFilter)}
+          <div className="split split-plan">
+            <div className="calendar">
+              <div className="cal-nav">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={calendarMode === 'week' ? 'Previous week' : 'Previous month'}
+                  onClick={() =>
+                    setCalendarAnchor((prev) => (calendarMode === 'week' ? addDays(prev, -7) : shiftMonth(prev, -1)))
+                  }
                 >
-                  <option value="all">All tasks</option>
-                  <option value="selected">Selected day</option>
-                  <option value="today">Today</option>
-                  <option value="pending">Pending</option>
-                  <option value="done">Completed</option>
-                </select>
-              </div>
-              <div className="task-list">
-                {filteredTasks.length ? (
-                  filteredTasks.map((t) => (
-                    <TaskItemRow
-                      key={t.id}
-                      task={t}
-                      onToggle={toggleTask}
-                      onEdit={openEditTaskModal}
-                      onDelete={deleteTask}
-                    />
-                  ))
-                ) : (
-                  <div className="empty">No matching tasks in this filter.</div>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="card cal-card mt-16">
-            <div className="cal-nav-bar">
-              <button
-                type="button"
-                className="cal-nav-btn"
-                aria-label={calendarMode === 'week' ? 'Previous week' : 'Previous month'}
-                onClick={() =>
-                  setCalendarAnchor((prev) =>
-                    calendarMode === 'week' ? addDays(prev, -7) : shiftMonth(prev, -1)
-                  )
-                }
-              >
-                <ChevronLeft size={16} />
-              </button>
-
-              <div className="cal-period-center">
-                <CalendarDays size={18} className="cal-period-icon" />
-                <span className="cal-period-label">
-                  {calendarMode === 'week'
-                    ? formatWeekRange(weekDates)
-                    : formatMonthYear(calendarAnchor)}
-                </span>
+                  <ChevronLeft size={18} />
+                </button>
+                <strong>{calendarMode === 'week' ? formatWeekRange(weekDates) : formatMonthYear(calendarAnchor)}</strong>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={calendarMode === 'week' ? 'Next week' : 'Next month'}
+                  onClick={() =>
+                    setCalendarAnchor((prev) => (calendarMode === 'week' ? addDays(prev, 7) : shiftMonth(prev, 1)))
+                  }
+                >
+                  <ChevronRight size={18} />
+                </button>
               </div>
 
-              <button
-                type="button"
-                className="cal-nav-btn"
-                aria-label={calendarMode === 'week' ? 'Next week' : 'Next month'}
-                onClick={() =>
-                  setCalendarAnchor((prev) =>
-                    calendarMode === 'week' ? addDays(prev, 7) : shiftMonth(prev, 1)
-                  )
-                }
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
-
-            {calendarMode === 'week' ? (
-              <div className="cal-week-tray">
-                {weekDates.map((iso) => {
+              <div className="cal-grid">
+                {WEEKDAY_HEADERS.map((wd) => (
+                  <div key={wd} className="cal-weekday">{wd}</div>
+                ))}
+                {(calendarMode === 'week'
+                  ? weekDates.map((iso) => ({ iso, inMonth: true }))
+                  : monthGridDates
+                ).map(({ iso, inMonth }) => {
                   const prog = getDayProgress(iso);
-                  const isToday = iso === today;
                   const isSelected = iso === selectedDate;
-                  const isComplete = prog.total > 0 && prog.done === prog.total;
-                  const dk = getDayKeyForISO(iso);
-                  const shortLabel = effectiveWeeklySystem[dk].shortLabel;
-                  const dayNum = Number(iso.slice(8, 10));
                   return (
                     <button
                       key={iso}
                       type="button"
-                      className={`cal-week-cell ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''} ${isComplete ? 'complete' : ''}`}
-                      onClick={() => setSelectedDate(iso)}
+                      className={`cal-day ${inMonth ? '' : 'outside'} ${iso === today ? 'today' : ''} ${isSelected ? 'selected' : ''}`}
+                      style={getToneVars(prog.percent)}
+                      aria-pressed={isSelected}
+                      aria-label={`${fmtDate(iso)}, ${prog.percent}% done`}
+                      onClick={() => {
+                        setSelectedDate(iso);
+                        if (!inMonth) setCalendarAnchor(iso);
+                      }}
                     >
-                      <span className="cal-day-short">{shortLabel}</span>
-                      <span className="cal-day-num">{dayNum}</span>
-                      <span className="cal-dot-slot">
-                        {isToday && <span className="cal-today-dot" aria-label="Today" />}
-                      </span>
-                      <span
-                        className="cal-count-pill"
-                        style={getBatteryCompletionVars(prog.percent)}
-                      >
-                        {prog.percent}%
-                      </span>
+                      <span>{Number(iso.slice(8, 10))}</span>
+                      <small>{prog.percent}%</small>
                     </button>
                   );
                 })}
               </div>
-            ) : (
-              <>
-                <div className="cal-weekdays">
-                  {WEEKDAY_HEADERS.map((wd) => (
-                    <div key={wd} className="cal-weekday">
-                      {wd}
-                    </div>
+
+              <div className="cal-foot">
+                <div className="segmented" role="tablist" aria-label="Calendar view">
+                  {(['week', 'month'] as CalendarMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="tab"
+                      aria-selected={calendarMode === mode}
+                      className={calendarMode === mode ? 'active' : ''}
+                      onClick={() => {
+                        setCalendarMode(mode);
+                        setCalendarAnchor(selectedDate);
+                      }}
+                    >
+                      {mode === 'week' ? 'Week' : 'Month'}
+                    </button>
                   ))}
                 </div>
-                <div className="cal-month-grid">
-                  {monthGridDates.map(({ iso, inMonth }) => {
-                    const prog = getDayProgress(iso);
-                    const isToday = iso === today;
-                    const isSelected = iso === selectedDate;
-                    const isComplete = prog.total > 0 && prog.done === prog.total;
-                    const dayNum = Number(iso.slice(8, 10));
-                    return (
-                      <button
-                        key={iso}
-                        type="button"
-                        className={`cal-month-cell ${inMonth ? '' : 'outside'} ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''} ${isComplete ? 'complete' : ''}`}
-                        onClick={() => {
-                          setSelectedDate(iso);
-                          if (!inMonth) setCalendarAnchor(iso);
-                        }}
-                      >
-                        <span className="cal-day-num">{dayNum}</span>
-                        <span className="cal-dot-slot">
-                          {isToday && <span className="cal-today-dot" aria-label="Today" />}
-                        </span>
-                        <span
-                          className="cal-count-pill"
-                          style={getBatteryCompletionVars(prog.percent)}
-                        >
-                          {prog.percent}%
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-
-            <div className="cal-footer-bar">
-              <div className="cal-summary-left">
-                <strong>{activeDayPlan.label}</strong>
-                <span>{fmtDate(selectedDate)}</span>
-                <span
-                  className="battery-pct"
-                  style={{
-                    ...getBatteryCompletionVars(selectedDayProgress.percent),
-                    fontWeight: 700,
-                  }}
-                >
-                  · {selectedDayProgress.percent}% done
-                </span>
                 <button
                   type="button"
-                  className="text-link"
-                  onClick={() =>
-                    plannerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                  }
-                >
-                  ↑ Routine
-                </button>
-              </div>
-              <div className="cal-footer-controls">
-                <div className="cal-mode-toggle" role="tablist" aria-label="Calendar view">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={calendarMode === 'week'}
-                    className={`cal-mode-btn ${calendarMode === 'week' ? 'active' : ''}`}
-                    onClick={() => {
-                      setCalendarMode('week');
-                      setCalendarAnchor(selectedDate);
-                    }}
-                  >
-                    Week
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={calendarMode === 'month'}
-                    className={`cal-mode-btn ${calendarMode === 'month' ? 'active' : ''}`}
-                    onClick={() => {
-                      setCalendarMode('month');
-                      setCalendarAnchor(selectedDate);
-                    }}
-                  >
-                    Month
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="cal-today-btn"
+                  className="link"
                   onClick={() => {
                     setSelectedDate(today);
                     setCalendarAnchor(today);
@@ -3050,499 +2647,356 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            <div className="plan-main">
+              <div className="day-progress" style={getToneVars(selectedDayProgress.percent)}>
+                <div>
+                  <span>
+                    {selectedDayProgress.done} of {selectedDayProgress.total} done
+                  </span>
+                  <strong>{selectedDayProgress.percent}%</strong>
+                </div>
+                <div className="track">
+                  <div style={{ width: `${selectedDayProgress.percent}%` }} />
+                </div>
+              </div>
+
+              {activeDayPlan.specialRuleTitle && (
+                <div className="notice">
+                  <strong>{activeDayPlan.specialRuleTitle}</strong>
+                  <p>{activeDayPlan.specialRuleText}</p>
+                </div>
+              )}
+
+              {activeDayPlan.slots.length === 0 ? (
+                <div className="empty">
+                  <p>No routine scheduled for {activeDayPlan.label} yet. Ask the chat to generate your weekly routine.</p>
+                  <button type="button" className="btn primary" onClick={() => navigate('chat')}>
+                    Ask AI to build my routine
+                  </button>
+                </div>
+              ) : activeAndUpcomingSlots.length > 0 ? (
+                <div className="timeline">
+                  {activeAndUpcomingSlots.map(({ slot, status }) =>
+                    renderSlotRow(slot, selectedDate, activeDayKey, selectedDayChecks, status)
+                  )}
+                </div>
+              ) : (
+                <div className="empty">All blocks for today have passed. Check the earlier ones below.</div>
+              )}
+
+              {selectedDate === today && earlierSlots.length > 0 && (
+                <div className="block">
+                  <div className="block-head">
+                    <div>
+                      <h2>Earlier today</h2>
+                      <p>{earlierMissedCount > 0 ? `${earlierMissedCount} missed` : 'All done'}</p>
+                    </div>
+                    <button type="button" className="link" onClick={() => setEarlierExpanded((prev) => !prev)}>
+                      {earlierExpanded ? 'Hide' : `Show (${earlierSlots.length})`}
+                    </button>
+                  </div>
+                  {earlierExpanded && (
+                    <div className="timeline">
+                      {earlierSlots.map((slot) =>
+                        renderSlotRow(slot, selectedDate, activeDayKey, selectedDayChecks, 'missed')
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {state.tasks.length > 0 && (
+                <div className="block">
+                  <div className="block-head">
+                    <h2>Extra tasks</h2>
+                    <select
+                      className="compact-select"
+                      aria-label="Filter tasks"
+                      value={taskFilter}
+                      onChange={(e) => setTaskFilter(e.target.value as TaskFilter)}
+                    >
+                      <option value="all">All tasks</option>
+                      <option value="selected">Selected day</option>
+                      <option value="today">Today</option>
+                      <option value="pending">Pending</option>
+                      <option value="done">Completed</option>
+                    </select>
+                  </div>
+                  {filteredTasks.length ? (
+                    filteredTasks.map((t) => (
+                      <TaskItemRow key={t.id} task={t} onToggle={toggleTask} onEdit={openEditTaskModal} onDelete={deleteTask} />
+                    ))
+                  ) : (
+                    <div className="empty">No tasks match this filter.</div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </section>
 
         {/* Routine */}
         <section className={`page ${activePage === 'routine' ? 'active' : ''}`}>
-          <div className="routine-page-head">
+          <header className="page-head">
             <div>
-              <div className="section-title">
-                {hasCustomExamPlan ? `${effectiveExamName || 'My Exams'} · Exam Routine` : 'Exam Routine'}
-              </div>
-              <p className="section-desc">
+              <h1>{hasCustomExamPlan ? `${effectiveExamName || 'My exams'} routine` : 'Exam routine'}</h1>
+              <p>
                 {hasCustomExamPlan && effectiveExamStartDate && rawDaysToFirstExam !== null
                   ? rawDaysToFirstExam < 0
-                    ? `Personalized schedule starting ${formatExamLongDate(effectiveExamStartDate)} · Completed.`
-                    : `Personalized schedule starting ${formatExamLongDate(effectiveExamStartDate)} · ${daysToFirstExam} day${daysToFirstExam === 1 ? '' : 's'} remaining.`
-                  : 'No exam dates yet. Ask AI in Chat to generate your schedule and routine, or set dates manually.'}
+                    ? `Schedule started ${formatExamLongDate(effectiveExamStartDate)} and is completed.`
+                    : `Starts ${formatExamLongDate(effectiveExamStartDate)}, ${daysToFirstExam} day${daysToFirstExam === 1 ? '' : 's'} remaining.`
+                  : 'No exam dates yet. Ask the chat to build your schedule, or set dates yourself.'}
               </p>
             </div>
-            <button
-              type="button"
-              className="primary-btn routine-edit-date-btn"
-              onClick={() => setExamPlanModalOpen(true)}
-            >
-              <CalendarDays size={15} />
+            <button type="button" className="btn primary" onClick={() => setExamPlanModalOpen(true)}>
+              <CalendarDays size={16} />
               {hasCustomExamPlan ? 'Change exam date' : 'Set my exam date'}
             </button>
-          </div>
-          <div className="card">
-            <div className="card-head">
-              <div>
-                <div className="card-title">Exam timetable</div>
-                <div className="card-sub">
-                  Add your own exam dates and subjects for any class, board, or course.
-                </div>
-              </div>
-              <span className="tag teal">
-                {hasCustomExamPlan ? 'Personalized schedule' : 'Not set yet'}
-              </span>
+          </header>
+
+          <div className="block">
+            <div className="block-head">
+              <h2>Exam timetable</h2>
+              <span className="tag">{hasCustomExamPlan ? 'Personalized' : 'Not set yet'}</span>
             </div>
             {effectiveExams.length > 0 ? (
-              <>
-                <div className="routine">
-                  {effectiveExams.map((x) => {
-                    const diff = dayDiff(x.date);
-                    const badgeText =
-                      diff < 0
-                        ? 'Completed'
-                        : diff === 0
-                          ? 'Today'
-                          : `${diff} day${diff === 1 ? '' : 's'} left`;
-                    const isNextPaper = Boolean(currentExam && diff >= 0 && x.date === currentExam.date);
-                    return (
-                      <div
-                        key={`${x.date}-${x.subject}`}
-                        className={`routine-row ${isNextPaper ? 'next' : ''}`}
-                      >
-                        <div>
-                          <div className="routine-date">{fmtDate(x.date)}</div>
-                          <div className="routine-day">{x.day}</div>
-                        </div>
-                        <div>
-                          <div className="routine-subject">{x.subject}</div>
-                          <div className="routine-day">
-                            {isNextPaper ? 'Next scheduled paper' : effectiveExamName || 'Exam'}
-                          </div>
-                        </div>
-                        <div className="routine-time">
-                          <span
-                            className={`tag ${diff === 0 || (diff > 0 && isNextPaper) ? 'teal' : ''}`}
-                          >
-                            {badgeText}
-                          </span>
-                          <div className="routine-day mt-2">10:45 AM – 2:00 PM</div>
-                        </div>
+              effectiveExams.map((x) => {
+                const diff = dayDiff(x.date);
+                const badgeText =
+                  diff < 0 ? 'Completed' : diff === 0 ? 'Today' : `${diff} day${diff === 1 ? '' : 's'} left`;
+                const isNextPaper = Boolean(currentExam && diff >= 0 && x.date === currentExam.date);
+                return (
+                  <div key={`${x.date}-${x.subject}`} className={`exam-row ${isNextPaper ? 'next' : ''}`}>
+                    <div>
+                      <div className="row-title">{fmtDate(x.date)}</div>
+                      <div className="row-meta">{x.day}</div>
+                    </div>
+                    <div>
+                      <div className="row-title">{x.subject}</div>
+                      <div className="row-meta">
+                        {isNextPaper ? 'Next scheduled paper' : effectiveExamName || 'Exam'}, 10:45 AM – 2:00 PM
                       </div>
-                    );
-                  })}
-                </div>
-                <div className="notice mt-14">
-                  Your personalized exam schedule, countdown, and study roadmap stay saved offline on this device. Edit individual paper dates or clear your schedule anytime.
-                </div>
-              </>
+                    </div>
+                    <span className={`tag ${diff === 0 || isNextPaper ? 'accent' : ''}`}>{badgeText}</span>
+                  </div>
+                );
+              })
             ) : (
               <div className="empty">
-                <p>
-                  No exam dates added yet. Ask AI in Chat with your class, board, or exam details to generate your full timetable and study routine.
-                </p>
-                <button
-                  type="button"
-                  className="primary-btn mt-12"
-                  onClick={() => navigate('chat')}
-                >
-                  <Sparkles size={14} /> Ask AI to generate schedule
+                <p>Tell the chat your class, board or exam details to generate your timetable and study routine.</p>
+                <button type="button" className="btn primary" onClick={() => navigate('chat')}>
+                  Ask AI to generate schedule
                 </button>
               </div>
             )}
           </div>
 
-          <div className="card mt-16">
-            <div className="card-head">
+          <div className="block">
+            <div className="block-head">
               <div>
-                <div className="card-title">Secondary tests (school &amp; tuition)</div>
-                <div className="card-sub">
-                  Track unit tests, mocks, and tuition quizzes alongside your main exam without overwriting {effectiveExamName || 'your main exam'}.
-                </div>
+                <h2>School and tuition tests</h2>
+                <p>Unit tests, mocks and quizzes. They never overwrite {effectiveExamName || 'your main exam'}.</p>
               </div>
-              <button
-                type="button"
-                className="small-btn"
-                onClick={() => setAddingSecondary((prev) => !prev)}
-              >
-                <Plus size={12} /> {addingSecondary ? 'Close' : 'Add test'}
+              <button type="button" className="btn small" onClick={() => setAddingSecondary((prev) => !prev)}>
+                {addingSecondary ? <X size={14} /> : <Plus size={14} />} {addingSecondary ? 'Close' : 'Add test'}
               </button>
             </div>
 
             {addingSecondary && (
-              <form className="secondary-exam-form" onSubmit={addSecondaryExam}>
-                <div className="slot-inline-grid-wide">
-                  <input
-                    type="text"
-                    placeholder="Test name (e.g. School Unit Test 2)"
-                    value={secTitle}
-                    onChange={(e) => setSecTitle(e.target.value)}
-                    required
-                  />
-                  <input
-                    type="date"
-                    value={secDate}
-                    onChange={(e) => setSecDate(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="slot-inline-grid">
-                  <select value={secSubject} onChange={(e) => setSecSubject(e.target.value)}>
-                    {PLANNER_SUBJECTS.map((subj) => (
-                      <option key={subj} value={subj}>
-                        {subj}
-                      </option>
-                    ))}
-                    <option value="Multiple subjects">Multiple subjects</option>
-                  </select>
-                  <input
-                    type="number"
-                    min="1"
-                    max="1000"
-                    placeholder="Marks (optional)"
-                    value={secMarks}
-                    onChange={(e) => setSecMarks(e.target.value)}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Syllabus / chapters (optional)"
-                    value={secSyllabus}
-                    onChange={(e) => setSecSyllabus(e.target.value)}
-                  />
-                </div>
-                <div className="slot-inline-actions">
-                  <button
-                    type="button"
-                    className="small-btn"
-                    onClick={() => setAddingSecondary(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="primary-btn small-primary">
-                    Save test
-                  </button>
+              <form className="inline-form" onSubmit={addSecondaryExam}>
+                <input type="text" aria-label="Test name" placeholder="Test name (e.g. School Unit Test 2)" value={secTitle} onChange={(e) => setSecTitle(e.target.value)} required />
+                <input type="date" aria-label="Test date" value={secDate} onChange={(e) => setSecDate(e.target.value)} required />
+                <select aria-label="Subject" value={secSubject} onChange={(e) => setSecSubject(e.target.value)}>
+                  {PLANNER_SUBJECTS.map((subj) => (
+                    <option key={subj} value={subj}>{subj}</option>
+                  ))}
+                  <option value="Multiple subjects">Multiple subjects</option>
+                </select>
+                <input type="number" min="1" max="1000" aria-label="Marks" placeholder="Marks (optional)" value={secMarks} onChange={(e) => setSecMarks(e.target.value)} />
+                <input type="text" className="wide" aria-label="Syllabus" placeholder="Syllabus or chapters (optional)" value={secSyllabus} onChange={(e) => setSecSyllabus(e.target.value)} />
+                <div className="actions wide">
+                  <button type="submit" className="btn primary">Save test</button>
+                  <button type="button" className="btn" onClick={() => setAddingSecondary(false)}>Cancel</button>
                 </div>
               </form>
             )}
 
             {sortedSecondaryExams.length > 0 ? (
-              <div className="secondary-exam-list">
-                {sortedSecondaryExams.map((ex) => {
-                  const diff = dayDiff(ex.date);
-                  const badge =
-                    diff < 0
-                      ? 'Completed'
-                      : diff === 0
-                        ? 'Today'
-                        : `${diff} day${diff === 1 ? '' : 's'} left`;
-                  return (
-                    <div key={ex.id} className="secondary-exam-row">
-                      <div className="secondary-exam-main">
-                        <div className="secondary-exam-title-row">
-                          <span className="secondary-exam-title">{ex.title}</span>
-                          <span className={`tag ${ex.source === 'ai' ? 'teal' : ''}`}>
-                            {ex.source === 'ai' ? 'Chat' : 'Manual'}
-                          </span>
-                        </div>
-                        <div className="secondary-exam-meta">
-                          {fmtDate(ex.date)} · {ex.subject}
-                          {ex.marks ? ` · ${ex.marks} marks` : ''}
-                          {ex.syllabus ? ` · ${ex.syllabus}` : ''}
-                        </div>
+              sortedSecondaryExams.map((ex) => {
+                const diff = dayDiff(ex.date);
+                const badge =
+                  diff < 0 ? 'Completed' : diff === 0 ? 'Today' : `${diff} day${diff === 1 ? '' : 's'} left`;
+                return (
+                  <div key={ex.id} className="row">
+                    <div className="row-main">
+                      <div className="row-title">
+                        {ex.title} <span className="tag">{ex.source === 'ai' ? 'Chat' : 'Manual'}</span>
                       </div>
-                      <div className="secondary-exam-actions">
-                        <span className={`tag ${diff === 0 ? 'amber' : diff > 0 ? 'teal' : ''}`}>
-                          {badge}
-                        </span>
-                        <button
-                          type="button"
-                          className="slot-act-btn danger"
-                          onClick={() => deleteSecondaryExam(ex.id)}
-                          aria-label={`Remove ${ex.title}`}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                      <div className="row-meta">
+                        {fmtDate(ex.date)}, {ex.subject}
+                        {ex.marks ? `, ${ex.marks} marks` : ''}
+                        {ex.syllabus ? `, ${ex.syllabus}` : ''}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                    <span className={`tag ${diff === 0 ? 'warn' : diff > 0 ? 'accent' : ''}`}>{badge}</span>
+                    <button type="button" className="icon-btn danger" onClick={() => deleteSecondaryExam(ex.id)} aria-label={`Remove ${ex.title}`}>
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                );
+              })
             ) : (
-              <div className="empty">
-                No secondary tests yet. Add one here or mention a school or tuition test in Routine Chat.
-              </div>
+              <div className="empty">No tests yet. Add one here or mention it in Chat.</div>
             )}
           </div>
 
-          <div className="card mt-16">
-            <div className="card-head">
+          <div className="block">
+            <div className="block-head">
               <div>
-                <div className="card-title">Personalized study roadmap</div>
-                <div className="card-sub">
+                <h2>Study roadmap</h2>
+                <p>
                   {hasCustomExamPlan && effectiveExamStartDate
-                    ? `Phases automatically mapped from today until ${formatExamLongDate(effectiveExamStartDate)}.`
-                    : 'No study roadmap yet. Ask AI in Chat or set your exam date to generate study phases.'}
-                </div>
+                    ? `Phases from today until ${formatExamLongDate(effectiveExamStartDate)}.`
+                    : 'Ask the chat or set your exam date to generate study phases.'}
+                </p>
               </div>
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => navigate('planner')}
-              >
-                Open planner →
-              </button>
+              <button type="button" className="link" onClick={() => navigate('planner')}>Open planner</button>
             </div>
             {effectivePhases.length > 0 ? (
-              <div className="roadmap-grid">
+              <ol className="roadmap">
                 {effectivePhases.map((phase) => (
-                  <div key={`${phase.phase}-${phase.title}`} className="roadmap-phase-card">
-                    <div className="roadmap-phase-top">
-                      <span className="tag teal">Phase {phase.phase}</span>
-                      <span className="roadmap-phase-period">{phase.period}</span>
+                  <li key={`${phase.phase}-${phase.title}`}>
+                    <span className="roadmap-num">{phase.phase}</span>
+                    <div>
+                      <h3>{phase.title}</h3>
+                      <div className="row-meta">{phase.period}</div>
+                      <p>{phase.mission}</p>
+                      <ul>
+                        {phase.bullets.slice(0, 4).map((bullet, i) => (
+                          <li key={i}>{bullet}</li>
+                        ))}
+                      </ul>
                     </div>
-                    <div className="roadmap-phase-title">{phase.title}</div>
-                    <div className="roadmap-phase-mission">{phase.mission}</div>
-                    <ul className="roadmap-phase-list">
-                      {phase.bullets.slice(0, 4).map((bullet, i) => (
-                        <li key={i}>{bullet}</li>
-                      ))}
-                    </ul>
-                  </div>
+                  </li>
                 ))}
-              </div>
+              </ol>
             ) : (
-              <div className="empty">
-                Ask AI in Chat to build a phase-by-phase study roadmap tailored to your exam timeline.
-              </div>
+              <div className="empty">No roadmap yet.</div>
             )}
           </div>
 
-          <div className="grid two-col mt-16">
-            <div className="card">
-              <div className="card-title">Exam-day checklist</div>
-              <div className="card-sub mb-12">
-                A simple checklist saved locally on your device before each paper.
+          <div className="split">
+            <div className="block">
+              <div className="block-head">
+                <div>
+                  <h2>Exam-day checklist</h2>
+                  <p>Saved on your device.</p>
+                </div>
               </div>
-              <div className="task-list">
-                {EXAM_CHECKLIST_ITEMS.map((item) => {
-                  const checked = Boolean(state.examChecklist?.[item]);
-                  return (
-                    <label className={`task ${checked ? 'done' : ''}`} key={item}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => toggleExamChecklistItem(item, e.target.checked)}
-                      />
-                      <span className="task-main">
-                        <span className="task-name">{item}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
+              {EXAM_CHECKLIST_ITEMS.map((item) => {
+                const checked = Boolean(state.examChecklist?.[item]);
+                return (
+                  <label className={`row ${checked ? 'done' : ''}`} key={item}>
+                    <input type="checkbox" checked={checked} onChange={(e) => toggleExamChecklistItem(item, e.target.checked)} />
+                    <span className="row-main"><span className="row-title">{item}</span></span>
+                  </label>
+                );
+              })}
             </div>
-            <div className="card">
-              <div className="card-title">Customize for your class</div>
-              <p className="card-sub routine-source-copy">
-                Whether you are in school, college, or preparing for a competitive or board exam, tap &ldquo;Set my exam date&rdquo; or use Chat to build a custom timetable around your exact syllabus and subjects.
+            <div className="block">
+              <div className="block-head"><h2>Customize for your class</h2></div>
+              <p className="muted">
+                School, college, board or competitive exam: set your exam date, or use Chat to build a timetable around your syllabus and subjects.
               </p>
-              <button
-                type="button"
-                className="small-btn"
-                onClick={() => navigate('chat')}
-              >
-                Open Chat to customize →
-              </button>
+              <button type="button" className="btn" onClick={() => navigate('chat')}>Open Chat to customize</button>
             </div>
           </div>
         </section>
 
         {/* Timer */}
-        <section className={`page ${activePage === 'timer' ? 'active' : ''}`}>
-          <div className="section-title">Focus Timer</div>
-          <p className="section-desc">
-            Use a focused block, take a break and let your study time add up.
-          </p>
-          <div className="timer-layout">
-            <div className="card timer-card">
-              <div className="eyebrow">Deep work session</div>
-
-              <div className="timer-picker-wrap">
-                {!timerActive ? (
-                  <div className="timer-wheel-grid">
-                    <TimerWheelColumn
-                      label="Hours"
-                      value={pickerHours}
-                      max={99}
-                      active={activePage === 'timer' && !timerActive}
-                      onChange={(h) => updatePickerDuration(h, pickerMinutes, pickerSeconds)}
-                    />
-                    <div className="wheel-colon">:</div>
-                    <TimerWheelColumn
-                      label="Minutes"
-                      value={pickerMinutes}
-                      max={59}
-                      active={activePage === 'timer' && !timerActive}
-                      onChange={(m) => updatePickerDuration(pickerHours, m, pickerSeconds)}
-                    />
-                    <div className="wheel-colon">:</div>
-                    <TimerWheelColumn
-                      label="Seconds"
-                      value={pickerSeconds}
-                      max={59}
-                      active={activePage === 'timer' && !timerActive}
-                      onChange={(s) => updatePickerDuration(pickerHours, pickerMinutes, s)}
-                    />
+        <section className={`page page-timer ${activePage === 'timer' ? 'active' : ''}`}>
+          <header className="page-head">
+            <div>
+              <h1>Focus timer</h1>
+              <p>{minsText(todaysFocusMinutes)} focused today from completed sessions.</p>
+            </div>
+          </header>
+          <div className="split">
+            <div className={`timer-stage ${timerRunning ? 'running' : ''}`}>
+              {!timerActive ? (
+                <div className="wheels">
+                  <TimerWheelColumn label="Hours" value={pickerHours} max={99} active={activePage === 'timer' && !timerActive} onChange={(h) => updatePickerDuration(h, pickerMinutes, pickerSeconds)} />
+                  <div className="colon">:</div>
+                  <TimerWheelColumn label="Minutes" value={pickerMinutes} max={59} active={activePage === 'timer' && !timerActive} onChange={(m) => updatePickerDuration(pickerHours, m, pickerSeconds)} />
+                  <div className="colon">:</div>
+                  <TimerWheelColumn label="Seconds" value={pickerSeconds} max={59} active={activePage === 'timer' && !timerActive} onChange={(s) => updatePickerDuration(pickerHours, pickerMinutes, s)} />
+                </div>
+              ) : (
+                <div className="countdown-clock">
+                  <div className="clock" role="timer">
+                    {[cdHours, cdMinutes, cdSeconds].map((n) => String(n).padStart(2, '0')).join(':')}
                   </div>
-                ) : (
-                  <div>
-                    <div className="timer-wheel-grid">
-                      <div className="wheel-label">Hours</div>
-                      <div />
-                      <div className="wheel-label">Minutes</div>
-                      <div />
-                      <div className="wheel-label">Seconds</div>
-                    </div>
-                    <div className="timer-countdown-row">
-                      <div className="timer-cd-cell">{String(cdHours).padStart(2, '0')}</div>
-                      <div className="timer-cd-colon">:</div>
-                      <div className="timer-cd-cell">{String(cdMinutes).padStart(2, '0')}</div>
-                      <div className="timer-cd-colon">:</div>
-                      <div className="timer-cd-cell">{String(cdSeconds).padStart(2, '0')}</div>
-                    </div>
-                    <div className="timer-progress-track">
-                      <div
-                        className="timer-progress-fill"
-                        style={{ width: `${Math.min(100, Math.max(0, timerProgress))}%` }}
-                      />
-                    </div>
+                  <div className="track">
+                    <div style={{ width: `${Math.min(100, Math.max(0, timerProgress))}%` }} />
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              <div className="timer-label">{timerStateLabel}</div>
+              <div className="muted" aria-live="polite">{timerStateLabel}</div>
 
               {!timerActive && (
-                <div className="timer-presets">
+                <div className="segmented">
                   {[25, 45, 60, 90].map((min) => (
-                    <button
-                      key={min}
-                      type="button"
-                      className={`preset ${durationSec === min * 60 ? 'active' : ''}`}
-                      onClick={() => handleSelectPreset(min)}
-                    >
+                    <button key={min} type="button" className={durationSec === min * 60 ? 'active' : ''} onClick={() => handleSelectPreset(min)}>
                       {min} min
                     </button>
                   ))}
                 </div>
               )}
 
-              <div className={`timer-actions ${timerActive ? 'mt-16' : ''}`}>
-                <button
-                  type="button"
-                  className="timer-start-pill"
-                  disabled={durationSec <= 0}
-                  onClick={handleTimerStartPause}
-                >
-                  {timerRunning
-                    ? 'Pause'
-                    : timerActive && remainingSec > 0
-                      ? 'Resume'
-                      : 'Start'}
+              <div className="actions">
+                <button type="button" className="btn primary large" disabled={durationSec <= 0} onClick={handleTimerStartPause}>
+                  {timerRunning ? 'Pause' : timerActive && remainingSec > 0 ? 'Resume' : 'Start'}
                 </button>
                 {timerActive && (
-                  <button
-                    type="button"
-                    className="secondary-btn timer-reset-pill"
-                    onClick={handleTimerReset}
-                  >
-                    Reset
-                  </button>
-                )}
-              </div>
-              <div className="focus-note">
-                {nativeAndroid ? (
-                  <>
-                    Native Android alarms stay active offline even when the app is in the background, closed or the screen is off.
-                    {alarmPermissions && (!alarmPermissions.notificationsGranted || !alarmPermissions.exactAlarmGranted) && (
-                      <div className="update-actions mt-12" style={{ justifyContent: 'center' }}>
-                        {!alarmPermissions.notificationsGranted && (
-                          <button type="button" className="small-btn primary" onClick={requestNotifications}>
-                            Allow notifications
-                          </button>
-                        )}
-                        {!alarmPermissions.exactAlarmGranted && (
-                          <button type="button" className="small-btn" onClick={requestExactAlarms}>
-                            Allow exact alarms
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  'Keep this app open while the timer is running. Alarms cannot reliably run if the app is completely closed.'
+                  <button type="button" className="btn large" onClick={handleTimerReset}>Reset</button>
                 )}
               </div>
             </div>
 
-            <div className="card">
-              <div className="card-head">
-                <div>
-                  <div className="card-title">Session details</div>
-                  <div className="card-sub">Choose what you&apos;re working on.</div>
-                </div>
-              </div>
+            <div className="form-stack">
               <div className="field">
-                <label htmlFor="focusSubject">SUBJECT</label>
-                <select
-                  id="focusSubject"
-                  value={focusSubject}
-                  onChange={(e) => setFocusSubject(e.target.value)}
-                >
+                <label htmlFor="focusSubject">Subject</label>
+                <select id="focusSubject" value={focusSubject} onChange={(e) => setFocusSubject(e.target.value)}>
                   {TIMER_SUBJECTS.map((subj) => (
-                    <option key={subj} value={subj}>
-                      {subj}
-                    </option>
+                    <option key={subj} value={subj}>{subj}</option>
                   ))}
                 </select>
               </div>
-              <div className="field mt-12">
-                <label htmlFor="focusTopic">TOPIC (OPTIONAL)</label>
-                <input
-                  id="focusTopic"
-                  value={focusTopic}
-                  onChange={(e) => setFocusTopic(e.target.value)}
-                  placeholder="e.g. Chapter 4 revision"
-                />
+              <div className="field">
+                <label htmlFor="focusTopic">Topic (optional)</label>
+                <input id="focusTopic" value={focusTopic} onChange={(e) => setFocusTopic(e.target.value)} placeholder="e.g. Chapter 4 revision" />
               </div>
-              <div className="field mt-12">
-                <label htmlFor="focusAlarmSound">ALARM SOUND</label>
-                <div className="sound-inline-row">
-                  <select
-                    id="focusAlarmSound"
-                    value={selectedAlarmSoundId}
-                    onChange={(e) => selectAlarmSound(e.target.value)}
-                  >
+              <div className="field">
+                <label htmlFor="focusAlarmSound">Alarm sound</label>
+                <div className="input-row">
+                  <select id="focusAlarmSound" value={selectedAlarmSoundId} onChange={(e) => selectAlarmSound(e.target.value)}>
                     {DEMO_ALARM_SOUNDS.map((sound) => (
-                      <option key={sound.id} value={sound.id}>
-                        {sound.name}
-                      </option>
+                      <option key={sound.id} value={sound.id}>{sound.name}</option>
                     ))}
-                    {nativeAndroid && (
-                      <option value="device_default">Phone Default Alarm</option>
+                    {nativeAndroid && <option value="device_default">Phone Default Alarm</option>}
+                    {(nativeAndroid || selectedAlarmSoundId === 'device_custom') && Boolean(state.customAlarmSoundUri) && (
+                      <option value="device_custom">{state.customAlarmSoundLabel || 'Custom Phone Ringtone'}</option>
                     )}
-                    {(nativeAndroid || selectedAlarmSoundId === 'device_custom') &&
-                      Boolean(state.customAlarmSoundUri) && (
-                        <option value="device_custom">
-                          {state.customAlarmSoundLabel || 'Custom Phone Ringtone'}
-                        </option>
-                      )}
                   </select>
                   <button
                     type="button"
-                    className={`sound-preview-btn ${previewingSoundId === selectedAlarmSoundId ? 'playing' : ''}`}
+                    className="btn"
                     onClick={() =>
                       toggleSoundPreview(
                         selectedAlarmSoundId,
-                        selectedAlarmSoundId === 'device_custom'
-                          ? state.customAlarmSoundUri
-                          : undefined
+                        selectedAlarmSoundId === 'device_custom' ? state.customAlarmSoundUri : undefined
                       )
                     }
                     aria-label={
@@ -3551,148 +3005,91 @@ export default function App() {
                         : `Preview ${selectedAlarmSoundLabel}`
                     }
                   >
-                    {previewingSoundId === selectedAlarmSoundId ? (
-                      <>
-                        <Square size={12} /> Stop
-                      </>
-                    ) : (
-                      <>
-                        <Play size={12} /> Preview
-                      </>
-                    )}
+                    {previewingSoundId === selectedAlarmSoundId ? <Square size={14} /> : <Play size={14} />}
                   </button>
                 </div>
               </div>
-              <div className="today-total-wrap">
-                <div className="card-title">Today&apos;s total</div>
-                <div className="stat-value">{minsText(todaysFocusMinutes)}</div>
-                <div className="stat-note">Completed timer sessions</div>
-              </div>
-              <div className="notice mt-16">
-                This timer records completed sessions on this device. It does not block apps or track activity outside this page.
-              </div>
+              <p className="fine">
+                {nativeAndroid
+                  ? 'Android alarms stay active offline, even when the app is closed or the screen is off.'
+                  : 'Keep this app open while the timer runs. Alarms can’t reliably ring if it is completely closed.'}{' '}
+                Completed sessions are recorded on this device. The timer doesn’t block apps or track activity elsewhere.
+              </p>
+              {nativeAndroid && alarmPermissions && (!alarmPermissions.notificationsGranted || !alarmPermissions.exactAlarmGranted) && (
+                <div className="actions">
+                  {!alarmPermissions.notificationsGranted && (
+                    <button type="button" className="btn primary" onClick={requestNotifications}>Allow notifications</button>
+                  )}
+                  {!alarmPermissions.exactAlarmGranted && (
+                    <button type="button" className="btn" onClick={requestExactAlarms}>Allow exact alarms</button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>
 
-        {/* Analytics */}
+        {/* Progress */}
         <section className={`page ${activePage === 'analytics' ? 'active' : ''}`}>
-          <div className="section-title">Your Progress</div>
-          <p className="section-desc">
-            A local snapshot of your study consistency and task progress.
-          </p>
-          <div className="grid stats">
-            <div className="stat">
-              <div className="stat-head">
-                Total focus time <span className="stat-icon">◷</span>
-              </div>
-              <div className="stat-value">{minsText(totalMinutes)}</div>
-              <div className="stat-note">All recorded sessions</div>
+          <header className="page-head">
+            <div>
+              <h1>Your progress</h1>
+              <p>Study consistency and task progress saved on this device.</p>
             </div>
-            <div className="stat">
-              <div className="stat-head">
-                This week&apos;s focus <span className="stat-icon">◎</span>
-              </div>
-              <div className="stat-value">{minsText(weekMinutes)}</div>
-              <div className="stat-note">Last 7 days</div>
-            </div>
-            <div className="stat">
-              <div className="stat-head">
-                Today&apos;s routine <span className="stat-icon">✓</span>
-              </div>
-              <div
-                className="stat-value battery-pct"
-                style={getBatteryCompletionVars(todayRoutineRate)}
-              >
-                {todayRoutineRate}%
-              </div>
-              <div className="stat-note">
-                {todayRoutineDone} of {todayRoutineTotal} blocks
-              </div>
-            </div>
-            <div className="stat">
-              <div className="stat-head">
-                Extra tasks done <span className="stat-icon">▦</span>
-              </div>
-              <div
-                className="stat-value battery-pct"
-                style={getBatteryCompletionVars(
-                  totalTasksCount > 0 ? Math.round((doneCount / totalTasksCount) * 100) : 0
-                )}
-              >
-                {totalTasksCount > 0 ? Math.round((doneCount / totalTasksCount) * 100) : 0}%
-              </div>
-              <div className="stat-note">
-                {totalTasksCount > 0
-                  ? `${doneCount} of ${totalTasksCount} extra tasks`
-                  : 'No extra tasks added'}
-              </div>
-            </div>
-          </div>
-          <div className="grid two-col">
-            <div className="card">
-              <div className="card-head">
+          </header>
+          {renderMetrics([
+            { label: 'Total focus', value: minsText(totalMinutes), note: 'All recorded sessions' },
+            { label: 'This week', value: minsText(weekMinutes), note: 'Last 7 days' },
+            { label: 'Today’s routine', value: `${todayRoutineRate}%`, note: `${todayRoutineDone} of ${todayRoutineTotal} blocks`, tone: todayRoutineRate },
+            {
+              label: 'Extra tasks done',
+              value: `${extraTaskRate}%`,
+              note: totalTasksCount > 0 ? `${doneCount} of ${totalTasksCount} tasks` : 'No extra tasks added',
+              tone: extraTaskRate,
+            },
+          ])}
+          <div className="split">
+            <div className="block">
+              <div className="block-head">
                 <div>
-                  <div className="card-title">Study time · last 7 days</div>
-                  <div className="card-sub">Only sessions saved on this device appear here.</div>
+                  <h2>By subject</h2>
+                  <p>Routine blocks, extra tasks and focus sessions.</p>
                 </div>
               </div>
+              {subjectProgressData.map(({ subject, done, total, percent, focusMins }) => (
+                <div className="subject" key={subject}>
+                  <span className="row-title">{subject}</span>
+                  <span className="row-meta">
+                    {total > 0 ? `${done}/${total}${focusMins > 0 ? `, ${minsText(focusMins)}` : ''}` : 'No tasks yet'}
+                  </span>
+                  <strong>{percent}%</strong>
+                  <div className="track"><div style={{ width: `${percent}%` }} /></div>
+                </div>
+              ))}
+            </div>
+            <div className="block">
+              <div className="block-head"><h2>Study time, last 7 days</h2></div>
               <WeekBars sessions={weekSessions} />
             </div>
-            <div className="card">
-              <div className="card-title">Subject task progress</div>
-              <div className="card-sub mb-17">
-                Completed routine blocks, extra tasks and focus sessions by subject.
-              </div>
-              <div className="progress-list">
-                {subjectProgressData.map(({ subject, done, total, percent, focusMins }) => (
-                  <div className="progress-row" key={subject}>
-                    <div className="progress-subj">
-                      <span className="progress-subj-name">{subject}</span>
-                      <span className="progress-subj-meta">
-                        {total > 0
-                          ? `${done}/${total}${focusMins > 0 ? ` · ${minsText(focusMins)}` : ''}`
-                          : 'No tasks yet'}
-                      </span>
-                    </div>
-                    <div className="progress-track">
-                      <div
-                        className="progress-fill"
-                        style={{
-                          width: `${percent}%`,
-                          transition: 'width 0.25s ease',
-                        }}
-                      />
-                    </div>
-                    <span className="progress-pct">{percent}%</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
         </section>
 
-        {/* Updates */}
+        {/* Tips */}
         <section className={`page ${activePage === 'updates' ? 'active' : ''}`}>
-          <div className="section-title">Exam Updates &amp; Tips</div>
-          <p className="section-desc">
-            Always verify official exam dates and syllabus notices with your school, college, or exam board.
-          </p>
-          <div className="card">
-            <div className="update-box">
-              <div className="update-date">ALL CLASSES &amp; BOARDS</div>
-              <h3>Personalize your timetable</h3>
-              <p>
-                Open Routine → Set my exam date or ask Chat to generate a study plan tailored to your exact class, subjects, and upcoming exam dates.
-              </p>
+          <header className="page-head">
+            <div>
+              <h1>Exam updates and tips</h1>
+              <p>Always verify exam dates and syllabus notices with your school, college or exam board.</p>
             </div>
-            <div className="notice">
-              All schedules, study plans, and progress tracking stay saved offline on this device.
-            </div>
+          </header>
+          <div className="notice">
+            <strong>Personalize your timetable</strong>
+            <p>Open Routine and choose Set my exam date, or ask Chat for a plan matched to your class, subjects and exam dates.</p>
           </div>
+          <p className="muted">Schedules, study plans and progress stay saved offline on this device.</p>
         </section>
 
-        {/* Routine Builder Chat */}
+        {/* Chat */}
         <section className={`page routine-chat-page ${activePage === 'chat' ? 'active' : ''}`}>
           <RoutineAssistantChat
             todayISO={today}
@@ -3713,564 +3110,222 @@ export default function App() {
         </section>
 
         {/* Settings */}
-        <section className={`page ${activePage === 'settings' ? 'active' : ''}`}>
-          <div className="section-title">Settings &amp; Data</div>
-          <p className="section-desc">
-            Manage local reminders, install the app and protect your personal study data.
-          </p>
-          <div className="grid two-col">
-            <div className="card">
-              <div className="card-title">Reminders</div>
-              <div className="card-sub mb-15">
-                Set a daily nudge for your planned study start.
-              </div>
-              <div className="field">
-                <label htmlFor="reminderTime">DAILY REMINDER TIME</label>
-                <input
-                  type="time"
-                  id="reminderTime"
-                  value={reminderInput}
-                  onChange={(e) => setReminderInput(e.target.value)}
-                />
-              </div>
-              <div className="setting-row mt-14">
-                <div>
-                  <label htmlFor="motivationalToggle" className="setting-name">
-                    Motivational notifications (2–3x / week)
-                  </label>
-                  <div className="setting-desc">
-                    Separate short English study encouragement sent offline.
-                  </div>
-                </div>
-                <input
-                  id="motivationalToggle"
-                  type="checkbox"
-                  checked={state.motivationalNotificationsEnabled !== false}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    setState((prev) => ({
-                      ...prev,
-                      motivationalNotificationsEnabled: enabled,
-                    }));
-                    if (nativeAndroid) {
-                      void setNativeMotivationalEnabled(enabled);
-                    }
-                    showToast(
-                      enabled
-                        ? 'Motivational reminders enabled'
-                        : 'Motivational reminders paused'
-                    );
-                  }}
-                />
-              </div>
-              <div className="sound-picker-box">
-                <div className="sound-picker-head">
-                  <div>
-                    <div className="setting-name" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Volume2 size={14} /> Alarm sound
-                    </div>
-                    <div className="setting-desc">
-                      Used for Focus Timer and Daily Study Alarms · Active:{' '}
-                      <strong>{selectedAlarmSoundLabel}</strong>
-                    </div>
-                  </div>
-                  {nativeAndroid && (
-                    <button
-                      type="button"
-                      className="small-btn"
-                      onClick={handlePickDeviceSound}
-                    >
-                      Choose ringtone
-                    </button>
-                  )}
-                </div>
-                <div className="sound-option-list" role="radiogroup" aria-label="Alarm sound">
-                  {DEMO_ALARM_SOUNDS.map((sound) => {
-                    const isSelected = selectedAlarmSoundId === sound.id;
-                    const isPlaying = previewingSoundId === sound.id;
-                    return (
-                      <div
-                        key={sound.id}
-                        className={`sound-option-row ${isSelected ? 'active' : ''}`}
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          className="sound-select-btn"
-                          onClick={() => selectAlarmSound(sound.id)}
-                        >
-                          <span className="sound-radio">
-                            {isSelected && <span className="sound-radio-dot" />}
-                          </span>
-                          <span className="sound-option-info">
-                            <span className="sound-option-title-line">
-                              <span className="sound-option-name">{sound.name}</span>
-                              <span className="sound-option-tag">{sound.badge}</span>
-                            </span>
-                            <span className="sound-option-sub">{sound.tagline}</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`sound-preview-btn ${isPlaying ? 'playing' : ''}`}
-                          onClick={() => toggleSoundPreview(sound.id)}
-                          aria-label={isPlaying ? `Stop ${sound.name}` : `Preview ${sound.name}`}
-                        >
-                          {isPlaying ? (
-                            <>
-                              <Square size={11} /> Stop
-                            </>
-                          ) : (
-                            <>
-                              <Play size={11} /> Preview
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {nativeAndroid && (
-                    <div
-                      className={`sound-option-row ${selectedAlarmSoundId === 'device_default' ? 'active' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={selectedAlarmSoundId === 'device_default'}
-                        className="sound-select-btn"
-                        onClick={() => selectAlarmSound('device_default')}
-                      >
-                        <span className="sound-radio">
-                          {selectedAlarmSoundId === 'device_default' && (
-                            <span className="sound-radio-dot" />
-                          )}
-                        </span>
-                        <span className="sound-option-info">
-                          <span className="sound-option-title-line">
-                            <span className="sound-option-name">Phone Default Alarm</span>
-                            <span className="sound-option-tag">System</span>
-                          </span>
-                          <span className="sound-option-sub">
-                            Uses your Android device&apos;s default alarm tone
-                          </span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`sound-preview-btn ${previewingSoundId === 'device_default' ? 'playing' : ''}`}
-                        onClick={() => toggleSoundPreview('device_default')}
-                      >
-                        {previewingSoundId === 'device_default' ? (
-                          <>
-                            <Square size={11} /> Stop
-                          </>
-                        ) : (
-                          <>
-                            <Play size={11} /> Preview
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )}
-                  {(nativeAndroid || selectedAlarmSoundId === 'device_custom') &&
-                    Boolean(state.customAlarmSoundUri) && (
-                      <div
-                        className={`sound-option-row ${selectedAlarmSoundId === 'device_custom' ? 'active' : ''}`}
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={selectedAlarmSoundId === 'device_custom'}
-                          className="sound-select-btn"
-                          onClick={() =>
-                            selectAlarmSound(
-                              'device_custom',
-                              state.customAlarmSoundUri,
-                              state.customAlarmSoundLabel
-                            )
-                          }
-                        >
-                          <span className="sound-radio">
-                            {selectedAlarmSoundId === 'device_custom' && (
-                              <span className="sound-radio-dot" />
-                            )}
-                          </span>
-                          <span className="sound-option-info">
-                            <span className="sound-option-title-line">
-                              <span className="sound-option-name">
-                                {state.customAlarmSoundLabel || 'Custom Phone Ringtone'}
-                              </span>
-                              <span className="sound-option-tag">Phone</span>
-                            </span>
-                            <span className="sound-option-sub">
-                              Selected from device ringtones
-                            </span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`sound-preview-btn ${previewingSoundId === 'device_custom' ? 'playing' : ''}`}
-                          onClick={() =>
-                            toggleSoundPreview('device_custom', state.customAlarmSoundUri)
-                          }
-                        >
-                          {previewingSoundId === 'device_custom' ? (
-                            <>
-                              <Square size={11} /> Stop
-                            </>
-                          ) : (
-                            <>
-                              <Play size={11} /> Preview
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-                </div>
-              </div>
-              <div className="update-actions mt-12">
-                <button
-                  type="button"
-                  className="primary-btn"
-                  onClick={() => {
-                    const nextTime = reminderInput || '19:00';
-                    setState((prev) => ({ ...prev, reminderTime: nextTime }));
-                    scheduleReminder(nextTime);
-                    showToast('Daily reminder saved on this device');
-                  }}
-                >
-                  Save reminder
-                </button>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={requestNotifications}
-                >
-                  Enable notifications
-                </button>
-                {nativeAndroid && alarmPermissions && !alarmPermissions.exactAlarmGranted && (
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={requestExactAlarms}
-                  >
-                    Allow exact alarms
-                  </button>
-                )}
-                {nativeAndroid &&
-                  alarmPermissions &&
-                  !alarmPermissions.batteryOptimizationIgnored && (
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={requestBatteryExemption}
-                    >
-                      Allow background battery
-                    </button>
-                  )}
-                {nativeAndroid && (
-                  <>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={async () => {
-                        await scheduleNativeTestAlarm(5, 'alarm');
-                        showToast('Test alarm scheduled in 5s — you can minimize or lock screen');
-                      }}
-                    >
-                      Test alarm (5s)
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={async () => {
-                        await scheduleNativeTestAlarm(5, 'task');
-                        showToast('Test task reminder scheduled in 5s');
-                      }}
-                    >
-                      Test task notif (5s)
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={async () => {
-                        await scheduleNativeTestAlarm(5, 'motivational');
-                        showToast('Test motivational notification scheduled in 5s');
-                      }}
-                    >
-                      Test motivation (5s)
-                    </button>
-                  </>
-                )}
-              </div>
-              <div className="notice mt-13">
-                {nativeAndroid ? (
-                  <>
-                    Scheduled offline using Android AlarmManager. Alarms and task reminders fire with sound and vibration and restore automatically after device restart even when the app is closed or the screen is off.
-                    {alarmPermissions && (
-                      <div style={{ marginTop: '6px' }}>
-                        Notifications: <strong>{alarmPermissions.notificationsGranted ? 'Allowed' : 'Permission needed'}</strong> · Exact alarms: <strong>{alarmPermissions.exactAlarmGranted ? 'Allowed' : 'Permission needed'}</strong> · Battery: <strong>{alarmPermissions.batteryOptimizationIgnored ? 'Unrestricted' : 'Restricted'}</strong>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  'On-device reminders work while this app is open. Install the Android APK for native background AlarmManager task and motivational notifications.'
-                )}
-              </div>
+        <section className={`page page-narrow ${activePage === 'settings' ? 'active' : ''}`}>
+          <header className="page-head">
+            <div>
+              <h1>Settings</h1>
+              <p>Reminders, installation and your study data.</p>
             </div>
+          </header>
 
-            <div className="card">
-              <div className="card-title">Install &amp; offline use</div>
-              <div className="card-sub mb-14">
-                Install StudyOrbit on your phone for a home-screen shortcut.
-              </div>
-              <button type="button" className="primary-btn" onClick={handleInstallClick}>
-                Install app
+          <div className="block">
+            <div className="block-head"><h2>Reminders</h2></div>
+            <div className="setting">
+              <label htmlFor="reminderTime">
+                <span className="row-title">Daily reminder time</span>
+                <span className="row-meta">A nudge for your planned study start.</span>
+              </label>
+              <input type="time" id="reminderTime" className="auto" value={reminderInput} onChange={(e) => setReminderInput(e.target.value)} />
+            </div>
+            <div className="setting">
+              <label htmlFor="motivationalToggle">
+                <span className="row-title">Motivational notifications</span>
+                <span className="row-meta">Short encouragement 2–3 times a week, sent offline.</span>
+              </label>
+              <input
+                id="motivationalToggle"
+                type="checkbox"
+                role="switch"
+                className="switch"
+                checked={state.motivationalNotificationsEnabled !== false}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  setState((prev) => ({ ...prev, motivationalNotificationsEnabled: enabled }));
+                  if (nativeAndroid) {
+                    void setNativeMotivationalEnabled(enabled);
+                  }
+                  showToast(enabled ? 'Motivational reminders enabled' : 'Motivational reminders paused');
+                }}
+              />
+            </div>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  const nextTime = reminderInput || '19:00';
+                  setState((prev) => ({ ...prev, reminderTime: nextTime }));
+                  scheduleReminder(nextTime);
+                  showToast('Daily reminder saved on this device');
+                }}
+              >
+                Save reminder
               </button>
-              <div className="notice mt-13">
-                After the first successful load, the app shell is cached for offline use. Research and web updates need an internet connection.
+              <button type="button" className="btn" onClick={requestNotifications}>Enable notifications</button>
+              {nativeAndroid && alarmPermissions && !alarmPermissions.exactAlarmGranted && (
+                <button type="button" className="btn" onClick={requestExactAlarms}>Allow exact alarms</button>
+              )}
+              {nativeAndroid && alarmPermissions && !alarmPermissions.batteryOptimizationIgnored && (
+                <button type="button" className="btn" onClick={requestBatteryExemption}>Allow background battery</button>
+              )}
+              {nativeAndroid && (
+                <>
+                  <button type="button" className="btn" onClick={async () => { await scheduleNativeTestAlarm(5, 'alarm'); showToast('Test alarm scheduled in 5s — you can minimize or lock screen'); }}>
+                    Test alarm (5s)
+                  </button>
+                  <button type="button" className="btn" onClick={async () => { await scheduleNativeTestAlarm(5, 'task'); showToast('Test task reminder scheduled in 5s'); }}>
+                    Test task notification (5s)
+                  </button>
+                  <button type="button" className="btn" onClick={async () => { await scheduleNativeTestAlarm(5, 'motivational'); showToast('Test motivational notification scheduled in 5s'); }}>
+                    Test motivation (5s)
+                  </button>
+                </>
+              )}
+            </div>
+            <p className="fine">
+              {nativeAndroid
+                ? 'Scheduled offline with Android AlarmManager. Alarms and reminders ring with sound and vibration and restore after a restart.'
+                : 'Reminders work while this app is open. Install the Android APK for background task and motivational notifications.'}
+              {nativeAndroid && alarmPermissions && (
+                <>
+                  <br />
+                  Notifications: <strong>{alarmPermissions.notificationsGranted ? 'Allowed' : 'Permission needed'}</strong>. Exact alarms: <strong>{alarmPermissions.exactAlarmGranted ? 'Allowed' : 'Permission needed'}</strong>. Battery: <strong>{alarmPermissions.batteryOptimizationIgnored ? 'Unrestricted' : 'Restricted'}</strong>.
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="block">
+            <div className="block-head">
+              <div>
+                <h2>Alarm sound</h2>
+                <p>For the focus timer and daily alarms. Active: {selectedAlarmSoundLabel}</p>
               </div>
+              {nativeAndroid && (
+                <button type="button" className="btn small" onClick={handlePickDeviceSound}>Choose ringtone</button>
+              )}
+            </div>
+            <div role="radiogroup" aria-label="Alarm sound">
+              {DEMO_ALARM_SOUNDS.map((sound) =>
+                soundRow(sound.id, sound.name, sound.badge, sound.tagline, () => selectAlarmSound(sound.id), () => toggleSoundPreview(sound.id))
+              )}
+              {nativeAndroid &&
+                soundRow('device_default', 'Phone Default Alarm', 'System', 'Your Android device’s default alarm tone', () => selectAlarmSound('device_default'), () => toggleSoundPreview('device_default'))}
+              {(nativeAndroid || selectedAlarmSoundId === 'device_custom') &&
+                Boolean(state.customAlarmSoundUri) &&
+                soundRow(
+                  'device_custom',
+                  state.customAlarmSoundLabel || 'Custom Phone Ringtone',
+                  'Phone',
+                  'Selected from device ringtones',
+                  () => selectAlarmSound('device_custom', state.customAlarmSoundUri, state.customAlarmSoundLabel),
+                  () => toggleSoundPreview('device_custom', state.customAlarmSoundUri)
+                )}
             </div>
           </div>
 
-          <div className="card mt-16">
-            <div className="card-title">Your data</div>
-            <div className="card-sub mb-10">
-              Study tasks, routine checks, exam checklist and focus history are automatically saved locally and mirrored offline across updates.
+          <div className="block">
+            <div className="block-head">
+              <div>
+                <h2>Install and offline use</h2>
+                <p>After the first load the app works offline. Chat research needs internet.</p>
+              </div>
+              <button type="button" className="btn" onClick={handleInstallClick}>Install app</button>
             </div>
-            <div className="settings-list">
-              <div className="setting-row">
-                <div>
-                  <div className="setting-name">Export a backup</div>
-                  <div className="setting-desc">
-                    Download your saved study data as a JSON file.
-                  </div>
-                </div>
-                <button type="button" className="secondary-btn" onClick={exportData}>
-                  Export data
-                </button>
+          </div>
+
+          <div className="block">
+            <div className="block-head">
+              <div>
+                <h2>Your data</h2>
+                <p>Tasks, routine checks, checklist and focus history are saved on this device.</p>
               </div>
-              <div className="setting-row">
-                <div>
-                  <div className="setting-name">Restore a backup</div>
-                  <div className="setting-desc">
-                    Import a previously exported StudyOrbit JSON backup file.
-                  </div>
-                </div>
-                <div>
-                  <input
-                    ref={importInputRef}
-                    type="file"
-                    accept=".json,application/json"
-                    className="hidden"
-                    aria-label="Restore backup JSON file"
-                    onChange={handleImportFile}
-                  />
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={() => importInputRef.current?.click()}
-                  >
-                    Restore data
-                  </button>
-                </div>
+            </div>
+            <div className="setting">
+              <div>
+                <span className="row-title">Export a backup</span>
+                <span className="row-meta">Download your study data as a JSON file.</span>
               </div>
-              <div className="setting-row">
-                <div>
-                  <div className="setting-name">Clear local data</div>
-                  <div className="setting-desc">
-                    Remove tasks and focus history from this device.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="danger-btn"
-                  onClick={() => setConfirmClearOpen(true)}
-                >
-                  Clear data
-                </button>
+              <button type="button" className="btn" onClick={exportData}>Export data</button>
+            </div>
+            <div className="setting">
+              <div>
+                <span className="row-title">Restore a backup</span>
+                <span className="row-meta">Import a StudyOrbit JSON backup file.</span>
               </div>
+              <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" aria-label="Restore backup JSON file" onChange={handleImportFile} />
+              <button type="button" className="btn" onClick={() => importInputRef.current?.click()}>Restore data</button>
+            </div>
+            <div className="setting">
+              <div>
+                <span className="row-title">Clear local data</span>
+                <span className="row-meta">Remove tasks and focus history from this device.</span>
+              </div>
+              <button type="button" className="btn danger" onClick={() => setConfirmClearOpen(true)}>Clear data</button>
             </div>
           </div>
         </section>
       </main>
 
-      <nav className="mobile-nav" aria-label="Main navigation">
-        <button
-          type="button"
-          className={activePage === 'overview' ? 'active' : ''}
-          aria-current={activePage === 'overview' ? 'page' : undefined}
-          onClick={() => navigate('overview')}
-        >
-          <span>⌂</span>Home
-        </button>
-        <button
-          type="button"
-          className={activePage === 'planner' ? 'active' : ''}
-          aria-current={activePage === 'planner' ? 'page' : undefined}
-          onClick={() => navigate('planner')}
-        >
-          <span>▦</span>Plan
-        </button>
-        <button
-          type="button"
-          className={activePage === 'timer' ? 'active' : ''}
-          aria-current={activePage === 'timer' ? 'page' : undefined}
-          onClick={() => navigate('timer')}
-        >
-          <span>◷</span>Timer
-        </button>
-        <button
-          type="button"
-          className={activePage === 'chat' ? 'active' : ''}
-          aria-current={activePage === 'chat' ? 'page' : undefined}
-          onClick={() => navigate('chat')}
-        >
-          <span className="mobile-nav-svg" aria-hidden="true">
-            <MessageSquareText size={17} />
-          </span>
-          <span>Chat</span>
-        </button>
-        <div className="mobile-nav-menu-wrap" ref={mobileMenuRef}>
+      <div className="mobile-nav" ref={mobileMenuRef}>
+        {topMenuOpen && (
+          <div className="more-sheet" role="menu" aria-label="More options">
+            {moreNav.map(renderNavButton)}
+          </div>
+        )}
+        <nav aria-label="Main navigation">
+          {primaryNav.map(renderNavButton)}
           <button
             type="button"
-            className={`mobile-nav-more-btn ${topMenuOpen || activePage === 'settings' || activePage === 'routine' ? 'active' : ''}`}
-            title="More options"
-            aria-label="More options"
+            className={`nav-btn ${topMenuOpen || moreActive ? 'active' : ''}`}
             aria-haspopup="menu"
             aria-expanded={topMenuOpen}
             onClick={() => setTopMenuOpen((open) => !open)}
           >
-            <MoreVertical size={18} aria-hidden="true" />
+            <MoreHorizontal size={19} aria-hidden="true" />
+            <span>More</span>
           </button>
-          {topMenuOpen && (
-            <div className="top-menu-dropdown mobile-menu-dropdown" role="menu" aria-label="More options">
-              <button
-                type="button"
-                role="menuitem"
-                className={`top-menu-item ${activePage === 'routine' ? 'active' : ''}`}
-                aria-current={activePage === 'routine' ? 'page' : undefined}
-                onClick={() => navigate('routine')}
-              >
-                <CalendarDays size={16} aria-hidden="true" />
-                <span>Routine</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={`top-menu-item ${activePage === 'settings' ? 'active' : ''}`}
-                aria-current={activePage === 'settings' ? 'page' : undefined}
-                onClick={() => navigate('settings')}
-              >
-                <Settings size={16} aria-hidden="true" />
-                <span>Settings</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </nav>
+        </nav>
+      </div>
 
       {addTaskModalOpen && (
-        <div
-          className="confirm-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setEditingTaskId(null);
-              setAddTaskModalOpen(false);
-            }
-          }}
-        >
-          <div className="confirm-modal" style={{ maxWidth: '460px' }}>
-            <div className="card-head" style={{ marginBottom: '12px' }}>
-              <div>
-                <div className="card-title">
-                  {editingTaskId !== null ? 'Edit study task' : 'Add an extra study task'}
-                </div>
-                <div className="card-sub">Choose a date, subject and a clear target.</div>
+        <div className="confirm-backdrop" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle" onClick={(e) => { if (e.target === e.currentTarget) closeTaskModal(); }}>
+          <div className="confirm-modal">
+            <h2 id="taskModalTitle">{editingTaskId !== null ? 'Edit study task' : 'Add a study task'}</h2>
+            <form onSubmit={handleSaveTask} className="form-stack">
+              <div className="field">
+                <label htmlFor="taskTitle">Task</label>
+                <input id="taskTitle" maxLength={120} value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="e.g. Revise Chapter 3, solve 10 questions" required />
               </div>
-            </div>
-            <form onSubmit={handleSaveTask}>
               <div className="form-row">
                 <div className="field">
-                  <label htmlFor="taskDate">DATE</label>
-                  <input
-                    id="taskDate"
-                    type="date"
-                    value={taskDate}
-                    onChange={(e) => setTaskDate(e.target.value)}
-                    required
-                  />
+                  <label htmlFor="taskDate">Date</label>
+                  <input id="taskDate" type="date" value={taskDate} onChange={(e) => setTaskDate(e.target.value)} required />
                 </div>
                 <div className="field">
-                  <label htmlFor="taskSubject">SUBJECT</label>
-                  <select
-                    id="taskSubject"
-                    value={taskSubject}
-                    onChange={(e) => setTaskSubject(e.target.value)}
-                  >
+                  <label htmlFor="taskSubject">Subject</label>
+                  <select id="taskSubject" value={taskSubject} onChange={(e) => setTaskSubject(e.target.value)}>
                     {PLANNER_SUBJECTS.map((subj) => (
-                      <option key={subj} value={subj}>
-                        {subj}
-                      </option>
+                      <option key={subj} value={subj}>{subj}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="taskTime">Reminder time (optional)</label>
+                  <input id="taskTime" type="time" value={taskTime} onChange={(e) => setTaskTime(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label htmlFor="taskDuration">Target duration</label>
+                  <select id="taskDuration" value={taskDuration} onChange={(e) => setTaskDuration(Number(e.target.value))}>
+                    {[15, 25, 30, 45, 60, 90, 120].map((m) => (
+                      <option key={m} value={m}>{m} minutes</option>
                     ))}
                   </select>
                 </div>
               </div>
-              <div className="field mt-12">
-                <label htmlFor="taskTitle">YOUR TASK / PERSONAL PLAN</label>
-                <input
-                  id="taskTitle"
-                  maxLength={120}
-                  value={taskTitle}
-                  onChange={(e) => setTaskTitle(e.target.value)}
-                  placeholder="e.g. Revise Chapter 3, solve 10 questions…"
-                  required
-                />
-              </div>
-              <div className="form-row mt-12">
-                <div className="field">
-                  <label htmlFor="taskTime">REMINDER TIME (OPTIONAL)</label>
-                  <input
-                    id="taskTime"
-                    type="time"
-                    value={taskTime}
-                    onChange={(e) => setTaskTime(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="taskDuration">TARGET DURATION</label>
-                  <select
-                    id="taskDuration"
-                    value={taskDuration}
-                    onChange={(e) => setTaskDuration(Number(e.target.value))}
-                  >
-                    <option value={15}>15 minutes</option>
-                    <option value={25}>25 minutes</option>
-                    <option value={30}>30 minutes</option>
-                    <option value={45}>45 minutes</option>
-                    <option value={60}>60 minutes</option>
-                    <option value={90}>90 minutes</option>
-                    <option value={120}>120 minutes</option>
-                  </select>
-                </div>
-              </div>
-              <div className="update-actions mt-16">
-                <button className="primary-btn" type="submit">
-                  {editingTaskId !== null ? 'Save changes' : '＋ Add to plan'}
-                </button>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => {
-                    setEditingTaskId(null);
-                    setAddTaskModalOpen(false);
-                  }}
-                >
-                  Cancel
-                </button>
+              <div className="actions">
+                <button className="btn primary" type="submit">{editingTaskId !== null ? 'Save changes' : 'Add to plan'}</button>
+                <button type="button" className="btn" onClick={closeTaskModal}>Cancel</button>
               </div>
             </form>
           </div>
@@ -4279,33 +3334,17 @@ export default function App() {
 
       {timerAlarmActive && (
         <div className="confirm-backdrop" role="alertdialog" aria-modal="true">
-          <div className="confirm-modal" style={{ textAlign: 'center', maxWidth: '380px' }}>
-            <div className="alarm-modal-icon">
-              <BellRing size={24} />
-            </div>
-            <div className="card-title" style={{ fontSize: '18px' }}>
-              Time&apos;s up!
-            </div>
-            <p className="card-sub mt-12" style={{ fontSize: '12.5px', lineHeight: 1.5 }}>
+          <div className="confirm-modal centered">
+            <BellRing className="ring" size={32} />
+            <h2>Time’s up!</h2>
+            <p>
               {completedSessionInfo
                 ? `${completedSessionInfo.mins} min focus session recorded for ${completedSessionInfo.subject}${completedSessionInfo.topic ? ` (${completedSessionInfo.topic})` : ''}.`
                 : 'Your focus session is complete.'}
             </p>
-            <div className="timer-actions mt-16">
-              <button
-                type="button"
-                className="timer-start-pill"
-                onClick={handleTimerReset}
-              >
-                Dismiss alarm
-              </button>
-              <button
-                type="button"
-                className="secondary-btn timer-reset-pill"
-                onClick={handleTimerStartPause}
-              >
-                Restart
-              </button>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={handleTimerReset}>Dismiss alarm</button>
+              <button type="button" className="btn" onClick={handleTimerStartPause}>Restart</button>
             </div>
           </div>
         </div>
@@ -4313,24 +3352,12 @@ export default function App() {
 
       {!timerAlarmActive && nativeOverlayAlarm && (
         <div className="confirm-backdrop" role="alertdialog" aria-modal="true">
-          <div className="confirm-modal" style={{ textAlign: 'center', maxWidth: '380px' }}>
-            <div className="alarm-modal-icon">
-              <BellRing size={24} />
-            </div>
-            <div className="card-title" style={{ fontSize: '18px' }}>
-              {nativeOverlayAlarm.title}
-            </div>
-            <p className="card-sub mt-12" style={{ fontSize: '12.5px', lineHeight: 1.5 }}>
-              {nativeOverlayAlarm.body}
-            </p>
-            <div className="timer-actions mt-16">
-              <button
-                type="button"
-                className="timer-start-pill"
-                onClick={stopTimerAlarm}
-              >
-                Dismiss alarm
-              </button>
+          <div className="confirm-modal centered">
+            <BellRing className="ring" size={32} />
+            <h2>{nativeOverlayAlarm.title}</h2>
+            <p>{nativeOverlayAlarm.body}</p>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={stopTimerAlarm}>Dismiss alarm</button>
             </div>
           </div>
         </div>
@@ -4339,21 +3366,11 @@ export default function App() {
       {confirmClearOpen && (
         <div className="confirm-backdrop" role="dialog" aria-modal="true">
           <div className="confirm-modal">
-            <div className="card-title">Clear local data</div>
-            <p className="card-sub mt-12">
-              Clear all saved tasks and focus sessions on this device?
-            </p>
-            <div className="update-actions mt-16">
-              <button type="button" className="danger-btn" onClick={clearAllData}>
-                Clear data
-              </button>
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={() => setConfirmClearOpen(false)}
-              >
-                Cancel
-              </button>
+            <h2>Clear local data</h2>
+            <p>Clear all saved tasks and focus sessions on this device?</p>
+            <div className="actions">
+              <button type="button" className="btn danger" onClick={clearAllData}>Clear data</button>
+              <button type="button" className="btn" onClick={() => setConfirmClearOpen(false)}>Cancel</button>
             </div>
           </div>
         </div>
@@ -4371,7 +3388,7 @@ export default function App() {
         onResetDefault={resetExamPlanToDefault}
       />
 
-      <div className={`toast ${toastVisible ? 'show' : ''}`}>{toastMsg}</div>
+      <div className={`toast ${toastVisible ? 'show' : ''}`} role="status">{toastMsg}</div>
     </div>
   );
 }

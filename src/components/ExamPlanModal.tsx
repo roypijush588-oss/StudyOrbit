@@ -180,7 +180,7 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
         <div className="exam-plan-modal-head">
           <div>
             <div className="card-title exam-plan-modal-title" id="examPlanModalTitle">
-              <CalendarDays size={16} /> Set Exam Date &amp; Generate Study Plan
+              <CalendarDays size={16} /> Set exam date and build a plan
             </div>
             <div className="card-sub">
               Updates your countdown, exam routine schedule, study phases, and daily routine automatically.
@@ -199,7 +199,7 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
         <form className="exam-plan-form" onSubmit={handleSubmit}>
           <div className="form-row">
             <div className="field">
-              <label htmlFor="examPlanName">EXAM NAME</label>
+              <label htmlFor="examPlanName">Exam name</label>
               <input
                 id="examPlanName"
                 type="text"
@@ -210,7 +210,7 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
               />
             </div>
             <div className="field">
-              <label htmlFor="examPlanStartDate">FIRST EXAM DATE</label>
+              <label htmlFor="examPlanStartDate">First exam date</label>
               <input
                 id="examPlanStartDate"
                 type="date"

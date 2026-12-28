@@ -4,16 +4,16 @@ const config: CapacitorConfig = {
   appId: 'com.madhyamikfocus.app',
   appName: 'StudyOrbit',
   webDir: 'dist',
-  backgroundColor: '#08111f',
+  backgroundColor: '#f7f8fa',
   android: {
     allowMixedContent: false,
-    backgroundColor: '#08111f',
+    backgroundColor: '#f7f8fa',
   },
   plugins: {
     SystemBars: {
       insetsHandling: 'css',
       initialViewportFitValueHint: 'cover',
-      style: 'DARK',
+      style: 'LIGHT',
       hidden: false,
     },
   },
