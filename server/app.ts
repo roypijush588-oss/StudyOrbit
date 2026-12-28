@@ -702,11 +702,47 @@ function summarizeCurrentRoutine(raw: unknown): string {
   return lines.join('\n').slice(0, 3500);
 }
 
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+  'https://127.0.0.1',
+  'http://127.0.0.1',
+  'https://studyorbit-six.vercel.app',
+]);
+
 const jsonParser = express.json({ limit: '20mb' });
 
 export const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+
+// Strict CORS allowlist for native Capacitor Android/iOS origins and production web app.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const originHeader = req.headers.origin;
+  const origin = typeof originHeader === 'string' ? originHeader.trim() : '';
+  const isApprovedOrigin = Boolean(origin && ALLOWED_CORS_ORIGINS.has(origin));
+
+  if (origin) {
+    res.vary('Origin');
+    if (isApprovedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+  }
+
+  if (req.method === 'OPTIONS') {
+    if (!origin || !isApprovedOrigin) {
+      res.status(403).json({ error: 'CORS preflight rejected for unapproved origin.' });
+      return;
+    }
+    res.status(204).end();
+    return;
+  }
+
+  next();
+});
 
 // Avoid hanging if a serverless runtime (such as Vercel) already parsed req.body.
 app.use((req: Request, res: Response, next: NextFunction) => {

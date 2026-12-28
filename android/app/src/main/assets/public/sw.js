@@ -1,12 +1,18 @@
 const CACHE_PREFIX = 'madhyamik-focus-';
-const CACHE_VERSION = 'v2-4864b47648';
+const CACHE_VERSION = 'v2-d3636387b2';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_URLS = [
   "/",
   "/apple-touch-icon.png",
-  "/assets/index-DkO-G0OI.js",
-  "/assets/index-eVGI1Lnl.css",
+  "/assets/bricolage-grotesque-extra-wght-normal-DEFwL0lm.woff2",
+  "/assets/bricolage-grotesque-latin-ext-wght-normal-fWpxrYwH.woff2",
+  "/assets/bricolage-grotesque-latin-wght-normal-C2m4YLzX.woff2",
+  "/assets/bricolage-grotesque-vietnamese-wght-normal-Cu4hhym5.woff2",
+  "/assets/index-D2LLfy07.css",
+  "/assets/index-DLWyOVit.js",
+  "/assets/instrument-sans-latin-ext-wght-normal-8NMZjYNS.woff2",
+  "/assets/instrument-sans-latin-wght-normal-C3if3YWj.woff2",
   "/icon-192.png",
   "/icon-512.png",
   "/icon.svg",
@@ -68,8 +74,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept Vite dev internals, Capacitor bridge scripts, or workspace attachment assets
+  // Never intercept API routes, Vite dev internals, Capacitor bridge scripts, or workspace attachment assets
   if (
+    url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/node_modules/') ||
     url.pathname.startsWith('/src/') ||

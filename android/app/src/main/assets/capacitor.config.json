@@ -1,6 +1,6 @@
 {
 	"appId": "com.madhyamikfocus.app",
-	"appName": "Madhyamik Focus",
+	"appName": "StudyOrbit",
 	"webDir": "dist",
 	"backgroundColor": "#f7f8fa",
 	"android": {

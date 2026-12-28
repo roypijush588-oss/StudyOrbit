@@ -1,13 +1,13 @@
 {
   "id": "/",
-  "name": "Madhyamik Focus — Class 10 Study Planner",
-  "short_name": "Focus 10",
-  "description": "A personal WBBSE Madhyamik 2027 study planner with exam routine, focus timer and offline progress tracking.",
+  "name": "StudyOrbit — Study Planner for All Classes",
+  "short_name": "StudyOrbit",
+  "description": "StudyOrbit is a personal AI study planner for students of all classes and exams, with custom exam routines, focus timer, and offline progress tracking.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#08111f",
-  "theme_color": "#0b1324",
+  "background_color": "#f7f8fa",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/icon.svg",

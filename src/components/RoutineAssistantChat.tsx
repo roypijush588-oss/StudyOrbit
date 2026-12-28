@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo } from '../data/studySystem';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
+import { apiUrl } from '../utils/api';
 
 export interface CitationSource {
   url: string;
@@ -311,7 +312,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       const timeoutId = window.setTimeout(() => controller.abort(), 55000);
       let response: Response;
       try {
-        response = await fetch('/api/ai/transcribe', {
+        response = await fetch(apiUrl('/api/ai/transcribe'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dataBase64, mimeType }),
@@ -543,7 +544,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       const timeoutId = window.setTimeout(() => controller.abort(), 55000);
       let response: Response;
       try {
-        response = await fetch('/api/ai/routine-chat', {
+        response = await fetch(apiUrl('/api/ai/routine-chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
