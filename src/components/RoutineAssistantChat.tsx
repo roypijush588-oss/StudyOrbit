@@ -305,15 +305,36 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     setStatusError('');
     try {
       const dataBase64 = await readFileAsBase64(blob);
-      const mimeType = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
-      const response = await fetch('/api/ai/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataBase64, mimeType }),
-      });
+      const rawMime = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+      const mimeType = rawMime === 'video/webm' ? 'audio/webm' : rawMime;
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 55000);
+      let response: Response;
+      try {
+        response = await fetch('/api/ai/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataBase64, mimeType }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(payload.error || 'Could not transcribe audio.');
+        if (typeof payload.error === 'string' && payload.error.trim()) {
+          throw new Error(payload.error);
+        }
+        if (response.status === 413) {
+          throw new Error('Audio file is too large for the server. Please use a shorter or smaller recording.');
+        }
+        if (response.status === 404) {
+          throw new Error('The transcription API endpoint is unavailable. Please verify the backend deployment.');
+        }
+        if (response.status === 504 || response.status === 408) {
+          throw new Error('Transcription timed out. Please try a shorter audio clip.');
+        }
+        throw new Error(`Could not transcribe audio (HTTP ${response.status}).`);
       }
       const transcript = typeof payload.text === 'string' ? payload.text.trim() : '';
       if (!transcript) {
@@ -322,7 +343,12 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
       onNotify(`Transcribed ${label}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Audio transcription failed.';
+      const msg =
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Audio transcription timed out. Please try a shorter recording.'
+          : err instanceof Error
+            ? err.message
+            : 'Audio transcription failed.';
       setStatusError(msg);
     } finally {
       setTranscribing(false);
@@ -513,33 +539,53 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     setSending(true);
 
     try {
-      const response = await fetch('/api/ai/routine-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          researchMode: model === 'gemini-helium' ? researchMode : 'off',
-          todayISO,
-          currentRoutine: currentWeeklySystem,
-          examContext,
-          messages: nextHistory.map((m) => ({
-            role: m.role,
-            text: m.text,
-            attachmentNames: m.attachmentNames,
-          })),
-          attachments: currentAttachments.map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            kind: a.kind,
-            dataBase64: a.dataBase64,
-            textContent: a.textContent,
-          })),
-        }),
-      });
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 55000);
+      let response: Response;
+      try {
+        response = await fetch('/api/ai/routine-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            researchMode: model === 'gemini-helium' ? researchMode : 'off',
+            todayISO,
+            currentRoutine: currentWeeklySystem,
+            examContext,
+            messages: nextHistory.map((m) => ({
+              role: m.role,
+              text: m.text,
+              attachmentNames: m.attachmentNames,
+            })),
+            attachments: currentAttachments.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              kind: a.kind,
+              dataBase64: a.dataBase64,
+              textContent: a.textContent,
+            })),
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
 
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(payload.error || 'Unable to generate a routine response.');
+        if (typeof payload.error === 'string' && payload.error.trim()) {
+          throw new Error(payload.error);
+        }
+        if (response.status === 413) {
+          throw new Error('Attached files are too large for the server. Please upload smaller files.');
+        }
+        if (response.status === 404) {
+          throw new Error('The AI backend endpoint is unavailable. Please verify the backend deployment.');
+        }
+        if (response.status === 504 || response.status === 408) {
+          throw new Error('The AI request timed out. Please try again or switch to Fast mode.');
+        }
+        throw new Error(`Unable to generate a routine response (HTTP ${response.status}).`);
       }
 
       const assistantMessage: ChatMessage = {
@@ -560,7 +606,12 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
       setMessages((prev) => [...prev, assistantMessage]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong.';
+      const msg =
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'The AI request timed out. Please try again or switch to Fast mode.'
+          : err instanceof Error
+            ? err.message
+            : 'Something went wrong.';
       setMessages((prev) => [
         ...prev,
         {
