@@ -159,6 +159,62 @@ const MAX_TEXT_ATTACHMENT_CHARS = 40000;
 const MAX_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
+// The app aborts its request after 55 s and Vercel stops the function at 60 s,
+// so every upstream call has to finish before both.
+const UPSTREAM_DEADLINE_MS = Number(process.env.AI_TIMEOUT_MS) || 50_000;
+
+// Per-IP limit on the paid AI routes. Counters live in memory, so on serverless
+// hosting this is per instance: it slows abuse but is not a hard quota.
+const RATE_LIMIT_PER_MINUTE = Number(process.env.RATE_LIMIT_PER_MINUTE) || 15;
+const RATE_WINDOW_MS = 60_000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function rateLimitAi(req: Request, res: Response, next: NextFunction): void {
+  if (req.method !== 'POST') {
+    next();
+    return;
+  }
+  const now = Date.now();
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    if (rateBuckets.size >= 5000) {
+      for (const [key, value] of rateBuckets) {
+        if (value.resetAt <= now) rateBuckets.delete(key);
+      }
+    }
+    bucket = { count: 0, resetAt: now + RATE_WINDOW_MS };
+    rateBuckets.set(ip, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > RATE_LIMIT_PER_MINUTE) {
+    res.setHeader('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+    res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    return;
+  }
+  next();
+}
+
+// Calls Gemini with one retry for transient errors. The SDK's timeout applies to
+// each attempt, so the race below is what bounds the call as a whole.
+async function callUpstream<T>(
+  deadline: number,
+  call: (options: { timeout: number; maxRetries: number }) => Promise<T>
+): Promise<T> {
+  const remaining = Math.max(1, deadline - Date.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error('Upstream request timed out'), { name: 'TimeoutError' }));
+    }, remaining);
+  });
+  try {
+    return await Promise.race([call({ timeout: remaining, maxRetries: 1 }), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let cachedAi: { key: string; client: GoogleGenAI } | null = null;
 let cachedAudioAi: { key: string; client: GoogleGenAI } | null = null;
 
@@ -640,7 +696,8 @@ function formatApiError(err: unknown): { status: number; message: string } {
     upper.includes('API KEY NOT VALID')
   ) {
     return {
-      status: rawStatus === 401 || rawStatus === 403 ? rawStatus : 400,
+      // A bad server key is a server problem, not the student's request.
+      status: 503,
       message:
         'The server Gemini API key could not be verified. Please verify GEMINI_API_KEY in your deployment environment variables.',
     };
@@ -654,11 +711,13 @@ function formatApiError(err: unknown): { status: number; message: string } {
   }
   if (
     errName === 'AbortError' ||
+    errName === 'TimeoutError' ||
     rawStatus === 408 ||
     rawStatus === 504 ||
     upper.includes('DEADLINE_EXCEEDED') ||
     upper.includes('ETIMEDOUT') ||
-    upper.includes('TIMED OUT')
+    upper.includes('TIMED OUT') ||
+    upper.includes('ABORTED')
   ) {
     return {
       status: 504,
@@ -677,10 +736,19 @@ function formatApiError(err: unknown): { status: number; message: string } {
       message: 'The selected Gemini model is currently unavailable. Please try the other model option.',
     };
   }
+  // Unknown failures can carry internal details: log them, never return them.
   return {
-    status: rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500,
-    message: rawMessage.slice(0, 260),
+    status: 502,
+    message: 'The assistant could not complete that request. Please try again.',
   };
+}
+
+function sendUpstreamError(res: Response, route: string, err: unknown): void {
+  const mapped = formatApiError(err);
+  const key = getGeminiApiKey();
+  const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  console.error(`[${route}] ${mapped.status} ${key ? detail.replaceAll(key, '[REDACTED]') : detail}`.slice(0, 600));
+  res.status(mapped.status).json({ error: mapped.message });
 }
 
 function summarizeCurrentRoutine(raw: unknown): string {
@@ -743,6 +811,15 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
   next();
 });
+
+app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
+
+// Runs before body parsing so rejected requests never cost a large upload parse.
+app.use('/api/ai', rateLimitAi);
 
 // Avoid hanging if a serverless runtime (such as Vercel) already parsed req.body.
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -826,9 +903,10 @@ app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
         ? 'audio/wav'
         : normalizedMime;
 
+  const deadline = Date.now() + UPSTREAM_DEADLINE_MS;
   try {
     const audioClient = getAudioAiClient();
-    const interaction = await audioClient.interactions.create({
+    const interaction = await callUpstream(deadline, (options) => audioClient.interactions.create({
       model: 'gemini-3.5-transcribe',
       input: [
         {
@@ -842,7 +920,7 @@ app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
         },
       ],
       store: false,
-    });
+    }, options));
 
     const text = (interaction.output_text ?? '').trim();
     if (!text) {
@@ -852,8 +930,7 @@ app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
 
     res.json({ text });
   } catch (err) {
-    const mapped = formatApiError(err);
-    res.status(mapped.status).json({ error: mapped.message });
+    sendUpstreamError(res, 'transcribe', err);
   }
 });
 
@@ -1048,6 +1125,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       'Please analyze the attached file(s) and create a balanced daily/weekly study routine for me.',
   });
 
+  const deadline = Date.now() + UPSTREAM_DEADLINE_MS;
   try {
     const client = getAiClient();
     let usedSearch = wantSearch;
@@ -1055,14 +1133,14 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     let interaction: Awaited<ReturnType<typeof client.interactions.create>>;
 
     try {
-      interaction = await client.interactions.create({
+      interaction = await callUpstream(deadline, (options) => client.interactions.create({
         model,
         input: inputBlocks as never,
         system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
         ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
         ...(wantSearch ? { tools: [{ type: 'google_search' }] } : {}),
         store: false,
-      });
+      }, options));
     } catch (firstErr) {
       const mappedFirst = formatApiError(firstErr);
       // Gracefully fall back without Search grounding if search quota is temporarily busy,
@@ -1078,13 +1156,13 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
             text: '[Note: Live web search could not run right now due to rate limits. Do NOT claim official dates are verified from web search; explicitly mark any official exam dates as tentative/unverified and advise the student to confirm them.]',
           },
         ];
-        interaction = await client.interactions.create({
+        interaction = await callUpstream(deadline, (options) => client.interactions.create({
           model,
           input: fallbackBlocks as never,
           system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
           ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
           store: false,
-        });
+        }, options));
       } else {
         throw firstErr;
       }
@@ -1126,8 +1204,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       searchUsed: usedSearch,
     });
   } catch (err) {
-    const mapped = formatApiError(err);
-    res.status(mapped.status).json({ error: mapped.message });
+    sendUpstreamError(res, 'routine-chat', err);
   }
 });
 
