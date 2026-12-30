@@ -24,6 +24,7 @@ import type { DayKey, DayPlanData, ExamItem, PhaseInfo } from '../data/studySyst
 import { Capacitor } from '@capacitor/core';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
 import { apiUrl } from '../utils/api';
+import { MAX_AUDIO_BYTES, MAX_UPLOAD_BYTES, shrinkImage } from '../utils/upload';
 
 export interface CitationSource {
   url: string;
@@ -108,8 +109,6 @@ interface RoutineAssistantChatProps {
 
 const CHAT_STORAGE_KEY = 'madhyamik-focus-routine-chat-v1';
 const MAX_ATTACHMENTS = 5;
-const MAX_BINARY_BYTES = 8 * 1024 * 1024;
-const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
 const STARTER_PROMPTS = [
   {
@@ -300,7 +299,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
   const transcribeBlob = async (blob: Blob, label: string) => {
     if (blob.size > MAX_AUDIO_BYTES) {
-      setStatusError('Audio file is too large. Please keep recordings under 10 MB.');
+      setStatusError('Audio file is too large. Please keep audio under 3 MB.');
       return;
     }
     setTranscribing(true);
@@ -365,6 +364,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     const files = Array.from(fileList);
     event.target.value = '';
     let queuedCount = attachments.length;
+    let queuedBytes = attachments.reduce((sum, a) => sum + (a.kind === 'text' ? 0 : a.sizeBytes), 0);
 
     for (const file of files) {
       const lowerName = file.name.toLowerCase();
@@ -396,12 +396,14 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
       try {
         if (inferredImageMime) {
-          if (file.size > MAX_BINARY_BYTES) {
-            setStatusError(`"${file.name}" exceeds the 8 MB image limit.`);
+          const image = await shrinkImage(file, inferredImageMime);
+          if (queuedBytes + image.blob.size > MAX_UPLOAD_BYTES) {
+            setStatusError(`"${file.name}" is too big. Images and PDFs can total 2.7 MB per message.`);
             continue;
           }
-          const dataBase64 = await readFileAsBase64(file);
+          const dataBase64 = await readFileAsBase64(image.blob);
           queuedCount += 1;
+          queuedBytes += image.blob.size;
           setAttachments((prev) => {
             if (prev.length >= MAX_ATTACHMENTS) return prev;
             return [
@@ -409,20 +411,21 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
               {
                 id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 name: file.name,
-                mimeType: inferredImageMime,
+                mimeType: image.mimeType,
                 kind: 'image',
                 dataBase64,
-                sizeBytes: file.size,
+                sizeBytes: image.blob.size,
               },
             ];
           });
         } else if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
-          if (file.size > MAX_BINARY_BYTES) {
-            setStatusError(`"${file.name}" exceeds the 8 MB PDF limit.`);
+          if (queuedBytes + file.size > MAX_UPLOAD_BYTES) {
+            setStatusError(`"${file.name}" is too big. Images and PDFs can total 2.7 MB per message.`);
             continue;
           }
           const dataBase64 = await readFileAsBase64(file);
           queuedCount += 1;
+          queuedBytes += file.size;
           setAttachments((prev) => {
             if (prev.length >= MAX_ATTACHMENTS) return prev;
             return [
@@ -490,11 +493,21 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
         : MediaRecorder.isTypeSupported('audio/mp4')
           ? 'audio/mp4'
           : '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      // Speech stays clear at 32 kbps and allows about ten minutes of recording.
+      const options: MediaRecorderOptions = { audioBitsPerSecond: 32000, ...(mimeType ? { mimeType } : {}) };
+      const recorder = new MediaRecorder(stream, options);
       audioChunksRef.current = [];
+      let recordedBytes = 0;
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           audioChunksRef.current.push(ev.data);
+          recordedBytes += ev.data.size;
+          // Stop early so what was said still fits in one upload.
+          if (recordedBytes > MAX_AUDIO_BYTES * 0.95 && recorder.state === 'recording') {
+            recorder.stop();
+            setRecording(false);
+            onNotify('Recording limit reached. Transcribing what you said.');
+          }
         }
       };
       recorder.onstop = () => {
@@ -507,7 +520,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
         }
       };
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      recorder.start(1000);
       setRecording(true);
     } catch (err) {
       streamRef.current?.getTracks().forEach((track) => track.stop());
