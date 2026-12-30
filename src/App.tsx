@@ -1070,6 +1070,9 @@ export default function App() {
     });
   };
 
+  // Remounts the chat after a data reset so it drops what it holds in memory.
+  const [chatResetKey, setChatResetKey] = useState(0);
+
   const applyRoutineDays = useCallback((days: DayPlanData[]) => {
     if (days.length === 0) return;
     setState((prev) => {
@@ -2254,6 +2257,7 @@ export default function App() {
       void setNativeAlarmSound({ soundId: 'classic_chime', customUri: '', customLabel: '' });
     }
     setState(empty);
+    setChatResetKey((n) => n + 1);
     setConfirmClearOpen(false);
     showToast('Local data cleared');
   };
@@ -3092,6 +3096,7 @@ export default function App() {
         {/* Chat */}
         <section className={`page routine-chat-page ${activePage === 'chat' ? 'active' : ''}`}>
           <RoutineAssistantChat
+            key={chatResetKey}
             todayISO={today}
             currentWeeklySystem={effectiveWeeklySystem}
             customDayKeys={customRoutineDayKeys}

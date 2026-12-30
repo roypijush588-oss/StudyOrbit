@@ -1,3 +1,4 @@
+import { clearChatData } from './chatStore';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo, RoutineSlot, SlotCategory } from '../data/studySystem';
 import { sanitizeAlarmSoundId } from './alarmSounds';
 
@@ -667,6 +668,7 @@ export const loadTimerStateFromIndexedDB = async (): Promise<Partial<StoredTimer
 };
 
 export const clearAllPersistedData = async (): Promise<void> => {
+  clearChatData();
   try {
     localStorage.setItem(CLEARED_FLAG_KEY, '1');
     localStorage.removeItem(STORAGE_KEY);

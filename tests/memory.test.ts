@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { after, before, test } from 'node:test';
+
+process.env.GEMINI_API_KEY = 'test-secret-key';
+process.env.RATE_LIMIT_PER_MINUTE = '50';
+
+const realFetch = globalThis.fetch;
+let sent = '';
+let replyText = 'ok';
+globalThis.fetch = (async (input: any, init?: any) => {
+  sent = init?.body ? String(init.body) : await input.clone().text();
+  return new Response(
+    JSON.stringify({ id: 'x', status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: replyText }] }] }),
+    { headers: { 'Content-Type': 'application/json' } }
+  );
+}) as typeof fetch;
+
+const { app } = await import('../server/app.ts');
+let base = '';
+let server: ReturnType<typeof app.listen>;
+before(() => { server = app.listen(0); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
+after(() => { server.close(); server.closeAllConnections(); });
+
+const chat = async (body: Record<string, unknown>) =>
+  (await realFetch(`${base}/api/ai/routine-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', text: 'make my plan' }], ...body }),
+  })).json();
+
+const day = { primaryFocus: 'Math', slots: [{ start: '4:00 AM', title: 'Wake up', category: 'routine' }, { start: '9:00 PM', title: 'Sleep', category: 'health' }] };
+
+test('sends saved routine times, saved preferences and earlier proposal to the model', async () => {
+  await chat({
+    currentRoutine: { monday: day },
+    customDayKeys: ['monday'],
+    memory: { wake_time: '4:00 AM', total_sleep: '7 hours' },
+    messages: [
+      { role: 'assistant', text: 'Here is a plan', planNote: 'Monday: 4:00 AM Wake up' },
+      { role: 'user', text: 'adjust it' },
+    ],
+  });
+  assert.match(sent, /9:00 PM Sleep/);
+  assert.match(sent, /wake_time: 4:00 AM/);
+  assert.match(sent, /total_sleep: 7 hours/);
+  assert.match(sent, /Monday: 4:00 AM Wake up/);
+});
+
+test('returns preference updates and hides the block from the reply', async () => {
+  replyText = 'Noted.\n```memory-json\n{"set":{"wake_time":"4:00 AM","__proto__":"x"},"remove":["day_nap"]}\n```';
+  const out = await chat({});
+  assert.equal(out.reply, 'Noted.');
+  assert.deepEqual(out.memoryUpdate, { set: { wake_time: '4:00 AM' }, remove: ['day_nap'] });
+});

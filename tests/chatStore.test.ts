@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import {
+  LEGACY_CHAT_KEY, applyMemoryUpdate, clearChatData, loadMemory, loadSessions, saveMemory, saveSessions, sessionTitle,
+} from '../src/utils/chatStore.ts';
+
+const store = new Map<string, string>();
+(globalThis as any).localStorage = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, v),
+  removeItem: (k: string) => void store.delete(k),
+};
+beforeEach(() => store.clear());
+
+const msg = (text: string) => ({ id: 'u1', role: 'user' as const, text, createdAt: 5 });
+
+test('moves the old single chat into history', () => {
+  store.set(LEGACY_CHAT_KEY, JSON.stringify([msg('I sleep 5.5 hours')]));
+  const sessions = loadSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].title, 'I sleep 5.5 hours');
+  saveSessions(sessions);
+  assert.equal(store.has(LEGACY_CHAT_KEY), false);
+  assert.equal(loadSessions().length, 1);
+});
+
+test('keeps several chats, newest first, and skips empty ones', () => {
+  const s = (id: string, updatedAt: number, messages = [msg(id)]) => ({ id, title: id, updatedAt, messages });
+  saveSessions([s('old', 1), s('empty', 3, []), s('new', 2)]);
+  assert.deepEqual(loadSessions().map((x) => x.id), ['new', 'old']);
+});
+
+test('merges preference updates and clears everything on reset', () => {
+  saveMemory(applyMemoryUpdate({ day_nap: '1 h' }, { set: { wake_time: '4:00 AM' }, remove: ['day_nap'] }));
+  assert.deepEqual(loadMemory(), { wake_time: '4:00 AM' });
+  clearChatData();
+  assert.deepEqual(loadMemory(), {});
+  assert.equal(sessionTitle([]), 'New chat');
+});

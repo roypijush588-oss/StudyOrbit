@@ -56,6 +56,7 @@ interface ChatMessageInput {
   role: 'user' | 'assistant';
   text: string;
   attachmentNames?: string[];
+  planNote?: string;
 }
 
 interface CitationSource {
@@ -334,11 +335,20 @@ Your job is to handle everything from a single natural message in the chatbox:
 Rules for JSON blocks:
 - All dates MUST be valid \`YYYY-MM-DD\` format anchored to the student's current local date provided in context.
 - \`examType\` must be \`"public"\` or \`"local"\`.
-- For \`days\`, \`key\` must be one of: monday, tuesday, wednesday, thursday, friday, saturday, sunday; \`category\` must be one of: routine, study, break, tuition, health, recall, error, prep; include 8–18 realistic chronological blocks from waking to sleep (protect ~7.5–8 hours of sleep).
+- For \`days\`, \`key\` must be one of: monday, tuesday, wednesday, thursday, friday, saturday, sunday; \`category\` must be one of: routine, study, break, tuition, health, recall, error, prep; include 8–18 realistic chronological blocks from waking to sleep (follow the student's sleep preferences; only when they have given none, protect ~7.5–8 hours of sleep).
 - For \`milestoneTasks\`, \`time\` is optional 24-hour \`"HH:MM"\` format, and \`duration\` is minutes (15–240).
-- Emit at most ONE JSON block per reply (either \`exam-plan-json\` OR \`routine-json\`, never both).
+- Emit at most ONE plan block per reply (either \`exam-plan-json\` OR \`routine-json\`, never both).
 - If you still need essential info from the student (especially for a school/tuition test where the date or chapters aren't mentioned), ask concise clarifying questions WITHOUT emitting a JSON block yet.
-- Write in clear, warm, practical English unless the student asks otherwise.`;
+- Write in clear, warm, practical English unless the student asks otherwise.
+
+Student preferences (memory):
+- "Saved preferences" in the input are facts the student already told you. Follow every one in every plan, and never ask for them again. They override the routine template, the example times above and any default. Only the student's newer words can change them.
+- Total daily sleep means night sleep plus naps. Keep the wake time fixed and adjust bedtime or nap to reach the total.
+- Whenever the student states or changes a lasting preference or routine fact (wake time, bedtime, night sleep, nap, total sleep, school or tuition hours, class, things to avoid), add one extra block at the very end of your reply, in addition to any plan block:
+\`\`\`memory-json
+{ "set": { "wake_time": "4:00 AM", "total_sleep": "7 hours" }, "remove": [] }
+\`\`\`
+  Use short snake_case keys (wake_time, bed_time, night_sleep, day_nap, total_sleep, school_hours, tuition_hours, class_level), and reuse an existing key to replace its value. Save only what the student said, not your suggestions. Omit the block when nothing changed.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -419,6 +429,50 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
       cleanString(raw.specialRuleText, 240) || 'Follow blocks steadily with short breaks.',
     tuitionSummary: cleanString(raw.tuitionSummary, 160) || 'As scheduled',
     slots,
+  };
+}
+
+const MAX_MEMORY_ITEMS = 30;
+
+function sanitizeMemory(raw: unknown): Record<string, string> {
+  if (!isRecord(raw)) return {};
+  const entries: Array<[string, string]> = [];
+  for (const [rawKey, rawValue] of Object.entries(raw)) {
+    const key = rawKey.trim().slice(0, 40);
+    const value = cleanString(rawValue, 200).replace(/\s+/g, ' ');
+    if (!key || !value || key in Object.prototype) continue;
+    entries.push([key, value]);
+    if (entries.length >= MAX_MEMORY_ITEMS) break;
+  }
+  return Object.fromEntries(entries);
+}
+
+function extractMemoryUpdate(text: string): {
+  cleanedReply: string;
+  memoryUpdate: { set: Record<string, string>; remove: string[] } | null;
+} {
+  const fenceRegex = /```memory-json\s*([\s\S]*?)```/gi;
+  const set: Record<string, unknown> = {};
+  const remove: string[] = [];
+  for (const match of text.matchAll(fenceRegex)) {
+    try {
+      const parsed: unknown = JSON.parse(match[1].trim());
+      if (!isRecord(parsed)) continue;
+      if (isRecord(parsed.set)) Object.assign(set, sanitizeMemory(parsed.set));
+      if (Array.isArray(parsed.remove)) {
+        remove.push(...parsed.remove.filter((k): k is string => typeof k === 'string'));
+      }
+    } catch {
+      // A malformed block is dropped; the reply itself is still useful.
+    }
+  }
+  const cleanSet = sanitizeMemory(set);
+  return {
+    cleanedReply: text.replace(fenceRegex, '').trim(),
+    memoryUpdate:
+      Object.keys(cleanSet).length || remove.length
+        ? { set: cleanSet, remove: remove.slice(0, MAX_MEMORY_ITEMS) }
+        : null,
   };
 }
 
@@ -751,23 +805,32 @@ function sendUpstreamError(res: Response, route: string, err: unknown): void {
   res.status(mapped.status).json({ error: mapped.message });
 }
 
-function summarizeCurrentRoutine(raw: unknown): string {
+// Includes the block times, so the model knows when the student wakes and sleeps.
+// Days with identical blocks are listed once to keep the prompt small.
+function summarizeCurrentRoutine(raw: unknown, customKeys: unknown): string {
   if (!isRecord(raw)) return '';
-  const lines: string[] = [];
-  let totalBlocks = 0;
+  const custom = new Set(Array.isArray(customKeys) ? customKeys : []);
+  const groups = new Map<string, string[]>();
   for (const key of Object.keys(DAY_META)) {
     const day = raw[key];
-    if (!isRecord(day) || !Array.isArray(day.slots)) continue;
-    totalBlocks += day.slots.length;
-    const focus = cleanString(day.primaryFocus, 100);
-    const target = cleanString(day.selfStudyTarget, 30);
-    const tuition = cleanString(day.tuitionSummary, 100);
-    lines.push(
-      `- ${DAY_META[key as DayKey].label}: ${focus || 'Study'} | Target: ${target || 'N/A'} | Tuition: ${tuition || 'N/A'} (${day.slots.length} blocks)`
-    );
+    if (!isRecord(day) || !Array.isArray(day.slots) || day.slots.length === 0) continue;
+    const slots = day.slots
+      .slice(0, 30)
+      .filter(isRecord)
+      .map((s) => {
+        const end = cleanString(s.end, 16);
+        return `${cleanString(s.start, 16)}${end ? `-${end}` : ''} ${cleanString(s.title, 60)}`;
+      })
+      .join('; ');
+    const source = custom.has(key) ? 'saved by the student' : 'app default template';
+    const body = `[${source}] Focus: ${cleanString(day.primaryFocus, 100) || 'Study'} | Target: ${cleanString(day.selfStudyTarget, 30) || 'N/A'} | Tuition: ${cleanString(day.tuitionSummary, 100) || 'N/A'} | Blocks: ${slots}`;
+    groups.set(body, [...(groups.get(body) || []), DAY_META[key as DayKey].label]);
   }
-  if (totalBlocks === 0) return 'No routine blocks saved yet.';
-  return lines.join('\n').slice(0, 3500);
+  if (groups.size === 0) return 'No routine blocks saved yet.';
+  return [...groups]
+    .map(([body, days]) => `- ${days.join(', ')}: ${body}`)
+    .join('\n')
+    .slice(0, 12000);
 }
 
 const ALLOWED_CORS_ORIGINS = new Set([
@@ -971,7 +1034,8 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
           .slice(0, MAX_ATTACHMENTS)
       : [];
     if (!text && attachmentNames.length === 0) continue;
-    history.push({ role, text, attachmentNames });
+    const planNote = role === 'assistant' ? cleanString(rawMsg.planNote, 2000) : '';
+    history.push({ role, text, attachmentNames, planNote });
   }
 
   if (history.length === 0) {
@@ -1039,7 +1103,10 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     }
   }
 
-  const routineSnapshot = summarizeCurrentRoutine(body.currentRoutine);
+  const routineSnapshot = summarizeCurrentRoutine(body.currentRoutine, body.customDayKeys);
+  const memoryLines = Object.entries(sanitizeMemory(body.memory))
+    .map(([key, value]) => `- ${key}: ${value}`)
+    .join('\n');
   const examContext = isRecord(body.examContext) ? body.examContext : null;
   const savedPapersLine =
     examContext && Array.isArray(examContext.papers)
@@ -1080,6 +1147,13 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     });
   }
 
+  if (memoryLines) {
+    inputBlocks.push({
+      type: 'text',
+      text: `Saved preferences (follow all of these):\n${memoryLines}`,
+    });
+  }
+
   if (priorTurns.length > 0) {
     const transcript = priorTurns
       .map((m) => {
@@ -1088,7 +1162,8 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
           m.attachmentNames && m.attachmentNames.length > 0
             ? ` [attached: ${m.attachmentNames.join(', ')}]`
             : '';
-        return `${speaker}${attNote}: ${m.text}`;
+        const plan = m.planNote ? `\n[Plan proposed in that reply: ${m.planNote}]` : '';
+        return `${speaker}${attNote}: ${m.text}${plan}`;
       })
       .join('\n\n');
     inputBlocks.push({
@@ -1176,7 +1251,8 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       return;
     }
 
-    const examParsed = extractExamPlanProposal(rawText);
+    const memoryParsed = extractMemoryUpdate(rawText);
+    const examParsed = extractExamPlanProposal(memoryParsed.cleanedReply);
     const routineParsed = examParsed.examPlanProposal
       ? { cleanedReply: examParsed.cleanedReply, routineProposal: null }
       : extractRoutineProposal(examParsed.cleanedReply);
@@ -1194,7 +1270,8 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     }
 
     res.json({
-      reply: routineParsed.cleanedReply,
+      reply: routineParsed.cleanedReply || 'Saved. I will keep this in mind for your plans.',
+      memoryUpdate: memoryParsed.memoryUpdate,
       routineProposal: routineParsed.routineProposal,
       examPlanProposal: examParsed.examPlanProposal,
       sources,
