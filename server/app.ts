@@ -341,14 +341,17 @@ Rules for JSON blocks:
 - If you still need essential info from the student (especially for a school/tuition test where the date or chapters aren't mentioned), ask concise clarifying questions WITHOUT emitting a JSON block yet.
 - Write in clear, warm, practical English unless the student asks otherwise.
 
-Student preferences (memory):
-- "Saved preferences" in the input are facts the student already told you. Follow every one in every plan, and never ask for them again. They override the routine template, the example times above and any default. Only the student's newer words can change them.
+Memory and topic (automatic):
+- "Saved memory" in the input holds facts the student already told you. Use them without asking again. They override the routine template, the example times above and any default. Only the student's newer words can change them.
 - Total daily sleep means night sleep plus naps. Keep the wake time fixed and adjust bedtime or nap to reach the total.
-- Whenever the student states or changes a lasting preference or routine fact (wake time, bedtime, night sleep, nap, total sleep, school or tuition hours, class, things to avoid), add one extra block at the very end of your reply, in addition to any plan block:
+- Stay on the current topic of this chat. Answer about what the student is discussing now, and read short follow-ups ("and then?", "change it") as being about that topic. Do not switch to another subject, or produce a new plan, unless the student asks. Move on when the student moves on.
+- Other chats' topics are background only. Do not bring them up unless the student does.
+- On EVERY message, decide on your own whether the student said something worth remembering in future chats, without waiting to be asked: routine and sleep, class, board, exams, subjects, strong and weak areas, goals, how they like to study or be answered, ongoing problems. Never save passwords, ID or payment numbers, or your own suggestions.
+- End EVERY reply with one extra block, in addition to any plan block:
 \`\`\`memory-json
-{ "set": { "wake_time": "4:00 AM", "total_sleep": "7 hours" }, "remove": [] }
+{ "topic": "short name of what is being discussed now", "set": { "wake_time": "4:00 AM", "weak_subject": "Physics optics" }, "remove": [] }
 \`\`\`
-  Use short snake_case keys (wake_time, bed_time, night_sleep, day_nap, total_sleep, school_hours, tuition_hours, class_level), and reuse an existing key to replace its value. Save only what the student said, not your suggestions. Omit the block when nothing changed.`;
+  Use short snake_case keys (wake_time, bed_time, night_sleep, day_nap, total_sleep, class_level, weak_subject, goal), and reuse an existing key to replace its value. Use empty "set" and "remove" when nothing new was said.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -450,14 +453,17 @@ function sanitizeMemory(raw: unknown): Record<string, string> {
 function extractMemoryUpdate(text: string): {
   cleanedReply: string;
   memoryUpdate: { set: Record<string, string>; remove: string[] } | null;
+  topic: string;
 } {
   const fenceRegex = /```memory-json\s*([\s\S]*?)```/gi;
   const set: Record<string, unknown> = {};
   const remove: string[] = [];
+  let topic = '';
   for (const match of text.matchAll(fenceRegex)) {
     try {
       const parsed: unknown = JSON.parse(match[1].trim());
       if (!isRecord(parsed)) continue;
+      topic = cleanString(parsed.topic, 80) || topic;
       if (isRecord(parsed.set)) Object.assign(set, sanitizeMemory(parsed.set));
       if (Array.isArray(parsed.remove)) {
         remove.push(...parsed.remove.filter((k): k is string => typeof k === 'string'));
@@ -469,6 +475,7 @@ function extractMemoryUpdate(text: string): {
   const cleanSet = sanitizeMemory(set);
   return {
     cleanedReply: text.replace(fenceRegex, '').trim(),
+    topic,
     memoryUpdate:
       Object.keys(cleanSet).length || remove.length
         ? { set: cleanSet, remove: remove.slice(0, MAX_MEMORY_ITEMS) }
@@ -1150,7 +1157,21 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   if (memoryLines) {
     inputBlocks.push({
       type: 'text',
-      text: `Saved preferences (follow all of these):\n${memoryLines}`,
+      text: `Saved memory (follow all of these):\n${memoryLines}`,
+    });
+  }
+
+  const topic = cleanString(body.topic, 80);
+  const recentTopics = Array.isArray(body.recentTopics)
+    ? body.recentTopics.map((t) => cleanString(t, 80)).filter(Boolean).slice(0, 5)
+    : [];
+  if (topic) {
+    inputBlocks.push({ type: 'text', text: `Current topic of this chat: ${topic}` });
+  }
+  if (recentTopics.length > 0) {
+    inputBlocks.push({
+      type: 'text',
+      text: `Topics of the student's other recent chats (background only): ${recentTopics.join('; ')}`,
     });
   }
 
@@ -1272,6 +1293,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     res.json({
       reply: routineParsed.cleanedReply || 'Saved. I will keep this in mind for your plans.',
       memoryUpdate: memoryParsed.memoryUpdate,
+      topic: memoryParsed.topic || undefined,
       routineProposal: routineParsed.routineProposal,
       examPlanProposal: examParsed.examPlanProposal,
       sources,

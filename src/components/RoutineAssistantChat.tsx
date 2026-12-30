@@ -250,7 +250,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       const current = prev.find((s) => s.id === id);
       if (!current && !create) return prev;
       const next = change(current?.messages || []);
-      const session = { id, title: sessionTitle(next), updatedAt: Date.now(), messages: next };
+      const session = { id, title: sessionTitle(next), topic: current?.topic, updatedAt: Date.now(), messages: next };
       return [session, ...prev.filter((s) => s.id !== id)];
     });
   };
@@ -616,6 +616,11 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
             currentRoutine: currentWeeklySystem,
             customDayKeys,
             memory,
+            topic: sessions.find((s) => s.id === chatId)?.topic,
+            recentTopics: sessions
+              .filter((s) => s.id !== chatId && s.topic)
+              .slice(0, 5)
+              .map((s) => s.topic),
             examContext,
             messages: nextHistory.slice(-24).map((m) => ({
               role: m.role,
@@ -672,9 +677,14 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
       if (payload.memoryUpdate) {
         setMemory((prev) => applyMemoryUpdate(prev, payload.memoryUpdate));
-        onNotify('Saved your preference');
+        if (Object.keys(payload.memoryUpdate.set || {}).length > 0) onNotify('Saved to memory');
       }
       updateChat(chatId, (prev) => [...prev, assistantMessage]);
+      if (typeof payload.topic === 'string') {
+        setSessions((prev) =>
+          prev.map((s) => (s.id === chatId ? { ...s, topic: payload.topic } : s))
+        );
+      }
     } catch (err) {
       const msg =
         err instanceof DOMException && err.name === 'AbortError'
@@ -925,7 +935,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
           {sessions.map((s) => (
             <div key={s.id} className={`routine-chat-panel-row ${s.id === activeId ? 'active' : ''}`}>
               <button type="button" className="routine-chat-panel-open" onClick={() => openChat(s.id)}>
-                <span className="routine-chat-panel-title">{s.title}</span>
+                <span className="routine-chat-panel-title">{s.topic || s.title}</span>
                 <span className="routine-chat-panel-meta">
                   {new Date(s.updatedAt).toLocaleDateString()} · {s.messages.length} messages
                 </span>
@@ -934,7 +944,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                 type="button"
                 className="routine-chat-tool-btn"
                 onClick={() => handleDeleteChat(s.id)}
-                aria-label={`Delete chat: ${s.title}`}
+                aria-label={`Delete chat: ${s.topic || s.title}`}
               >
                 <Trash2 size={15} />
               </button>
@@ -945,7 +955,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
       {panel === 'memory' && (
         <div className="routine-chat-panel" role="region" aria-label="Saved preferences">
-          <p className="routine-chat-panel-empty">The assistant follows these in every chat.</p>
+          <p className="routine-chat-panel-empty">Saved automatically from your chats. The assistant follows these.</p>
           {Object.entries(memory).map(([key, value]) => (
             <div key={key} className="routine-chat-panel-row">
               <label className="routine-chat-panel-open">

@@ -3,6 +3,7 @@ export const LEGACY_CHAT_KEY = 'madhyamik-focus-routine-chat-v1';
 const SESSIONS_KEY = 'studyorbit-chats-v1';
 const MEMORY_KEY = 'studyorbit-chat-memory-v1';
 const MAX_SESSIONS = 30;
+const MAX_MEMORY_ITEMS = 30;
 const MAX_SESSION_MESSAGES = 60;
 
 export interface StoredMessage {
@@ -15,6 +16,7 @@ export interface StoredMessage {
 export interface ChatSession<M extends StoredMessage = StoredMessage> {
   id: string;
   title: string;
+  topic?: string;
   updatedAt: number;
   messages: M[];
 }
@@ -105,7 +107,8 @@ export const saveMemory = (memory: ChatMemory): void => {
 export function applyMemoryUpdate(memory: ChatMemory, update: MemoryUpdate): ChatMemory {
   const next = { ...memory, ...(update.set || {}) };
   for (const key of update.remove || []) delete next[key];
-  return next;
+  // The oldest facts make room for new ones.
+  return Object.fromEntries(Object.entries(next).slice(-MAX_MEMORY_ITEMS));
 }
 
 export function clearChatData(): void {

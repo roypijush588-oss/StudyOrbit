@@ -53,3 +53,13 @@ test('returns preference updates and hides the block from the reply', async () =
   assert.equal(out.reply, 'Noted.');
   assert.deepEqual(out.memoryUpdate, { set: { wake_time: '4:00 AM' }, remove: ['day_nap'] });
 });
+
+test('sends the chat topic to the model and returns the new one', async () => {
+  replyText = 'Sure.\n```memory-json\n{"topic":"Physics optics revision","set":{},"remove":[]}\n```';
+  const out = await chat({ topic: 'Math mock test', recentTopics: ['Sleep routine'] });
+  assert.match(sent, /Current topic of this chat: Math mock test/);
+  assert.match(sent, /Sleep routine/);
+  assert.equal(out.topic, 'Physics optics revision');
+  assert.equal(out.memoryUpdate, null);
+  assert.equal(out.reply, 'Sure.');
+});
