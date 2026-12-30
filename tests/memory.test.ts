@@ -63,3 +63,33 @@ test('sends the chat topic to the model and returns the new one', async () => {
   assert.equal(out.memoryUpdate, null);
   assert.equal(out.reply, 'Sure.');
 });
+
+test('strips an unclosed trailing memory-json fence and sanitizes remove keys', async () => {
+  replyText = 'Here is your tip.\n```memory-json\n{"set":{"wake_time":"5:00 AM"';
+  const truncated = await chat({});
+  assert.equal(truncated.reply, 'Here is your tip.');
+  assert.equal(truncated.memoryUpdate, null);
+
+  replyText = 'Removed.\n```memory-json\n{"set":{},"remove":["  day_nap  ","day_nap","__proto__",""]}\n```';
+  const removed = await chat({ topic: 'Math', recentTopics: ['Math', 'Physics', 'Physics'] });
+  assert.deepEqual(removed.memoryUpdate, { set: {}, remove: ['day_nap'] });
+  const recentLine = sent.match(/Topics of the student's other recent chats \(background only\): ([^"]+)/);
+  assert.ok(recentLine && recentLine[1].includes('Physics') && !recentLine[1].includes('Math'));
+});
+
+test('strips malformed/unclosed plan fences and deduplicates routine slot IDs', async () => {
+  replyText = 'Plan notes.\n```routine-json\n{"days":[{"key":"monday","slots":[{"start":"6:00 AM","title":"A"';
+  const brokenRoutine = await chat({});
+  assert.equal(brokenRoutine.reply, 'Plan notes.');
+  assert.equal(brokenRoutine.routineProposal, null);
+
+  replyText = 'Exam notes.\n```exam-plan-json\n{"examName":"Finals","examStartDate":"2027-02-01"';
+  const brokenExam = await chat({});
+  assert.equal(brokenExam.reply, 'Exam notes.');
+  assert.equal(brokenExam.examPlanProposal, null);
+
+  replyText = 'Updated.\n```routine-json\n{"summary":"Dup test","days":[{"key":"monday","slots":[{"id":"s1","start":"6:00 AM","title":"Math"},{"id":"s1","start":"7:00 AM","title":"Science"},{"start":"8:00 AM","title":"English"}]}]}\n```';
+  const deduped = await chat({});
+  const ids = deduped.routineProposal.days[0].slots.map((s: any) => s.id);
+  assert.equal(new Set(ids).size, 3);
+});

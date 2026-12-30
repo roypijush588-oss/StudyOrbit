@@ -109,3 +109,37 @@ test('keeps CORS headers on rate-limited replies to the Android app', async () =
   assert.equal(res.status, 429);
   assert.equal(res.headers.get('access-control-allow-origin'), 'https://localhost');
 });
+
+test('falls back to gemini-3.5-flash-lite when balanced model returns 504 or search returns 429', async () => {
+  const models: string[] = [];
+  upstream = async (_signal) => {
+    const idx = models.length;
+    models.push(idx === 0 ? 'primary' : 'fallback');
+    if (idx === 0) {
+      return new Response(JSON.stringify({ error: { code: 504, message: 'DEADLINE_EXCEEDED' } }), {
+        status: 504,
+        headers: { 'Content-Type': 'application/json', 'x-should-retry': 'false' },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        id: 'fb',
+        status: 'completed',
+        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Fallback reply.' }] }],
+      }),
+      { headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+  const res = await chat('10.0.0.9', {
+    model: 'gemini-helium',
+    researchMode: 'on',
+    messages: [{ role: 'user', text: 'When is Madhyamik 2027?' }],
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.reply, 'Fallback reply.');
+  assert.equal(body.modelUsed, 'gemini-3.5-flash-lite');
+  assert.equal(body.searchUsed, false);
+  assert.equal(body.verificationStatus, 'search_unavailable');
+  assert.ok(body.verificationNotice);
+});

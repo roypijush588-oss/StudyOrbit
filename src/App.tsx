@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  History,
   House,
   Lightbulb,
   ListChecks,
@@ -29,9 +30,20 @@ import {
   getTodayDayKey,
 } from './data/studySystem';
 import {
+  ChatMessage,
   ExamPlanProposal,
   RoutineAssistantChat,
 } from './components/RoutineAssistantChat';
+import {
+  applyMemoryUpdate,
+  loadMemory,
+  loadSessions,
+  newSessionId,
+  saveMemory,
+  saveSessions,
+  type ChatMemory,
+  type ChatSession,
+} from './utils/chatStore';
 import { ExamPlanModal } from './components/ExamPlanModal';
 import {
   PersonalizedStudyPlanResult,
@@ -101,6 +113,7 @@ type PageId =
   | 'timer'
   | 'analytics'
   | 'updates'
+  | 'history'
   | 'settings';
 
 type TaskFilter = 'all' | 'today' | 'selected' | 'pending' | 'done';
@@ -843,6 +856,9 @@ export default function App() {
 
   useEffect(() => {
     if (nativeAndroid) {
+      if (wasDataExplicitlyCleared() && !hasMeaningfulAppData(state)) {
+        return;
+      }
       void scheduleNativeDailyReminder({
         time: state.reminderTime || '19:00',
         enabled: true,
@@ -959,7 +975,7 @@ export default function App() {
     e.preventDefault();
     const trimmed = taskTitle.trim();
     if (!trimmed) return;
-    const cleanTime = /^\d{2}:\d{2}$/.test(taskTime) ? taskTime : undefined;
+    const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(taskTime) ? taskTime : undefined;
     if (editingTaskId !== null) {
       setState((prev) => ({
         ...prev,
@@ -987,7 +1003,7 @@ export default function App() {
       tasks: [
         ...prev.tasks,
         {
-          id: Date.now(),
+          id: Math.max(Date.now(), ...prev.tasks.map((t) => t.id), 0) + 1,
           date: taskDate,
           ...(cleanTime ? { time: cleanTime } : {}),
           subject: taskSubject,
@@ -1070,8 +1086,48 @@ export default function App() {
     });
   };
 
-  // Remounts the chat after a data reset so it drops what it holds in memory.
+  // Remounts the chat after a data reset so it drops transient draft state.
   const [chatResetKey, setChatResetKey] = useState(0);
+  const [sessions, setSessions] = useState<ChatSession<ChatMessage>[]>(() => loadSessions<ChatMessage>());
+  const [activeId, setActiveId] = useState(() => sessions[0]?.id || newSessionId());
+  const [memory, setMemory] = useState<ChatMemory>(() => loadMemory());
+  const [memoryNote, setMemoryNote] = useState('');
+  const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
+
+  useEffect(() => {
+    saveSessions(sessions);
+  }, [sessions]);
+
+  useEffect(() => {
+    saveMemory(memory);
+  }, [memory]);
+
+  const memoryLabel = (key: string): string => {
+    const text = key.replace(/_/g, ' ');
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  };
+
+  const addMemoryNote = () => {
+    const value = memoryNote.trim();
+    if (!value) return;
+    const key = `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    setMemory((prev) => applyMemoryUpdate(prev, { set: { [key]: value } }));
+    setMemoryNote('');
+    showToast('Saved to memory');
+  };
+
+  const openHistoryChat = (id: string) => {
+    setActiveId(id);
+    setConfirmDeleteChatId(null);
+    navigate('chat');
+  };
+
+  const handleConfirmDeleteHistoryChat = (id: string) => {
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+    setConfirmDeleteChatId(null);
+    if (id === activeId) setActiveId(newSessionId());
+    showToast('Chat deleted');
+  };
 
   const applyRoutineDays = useCallback((days: DayPlanData[]) => {
     if (days.length === 0) return;
@@ -1904,7 +1960,19 @@ export default function App() {
       plan: PersonalizedStudyPlanResult,
       options: { updateWeeklyRoutine: boolean; addMilestoneTasks: boolean }
     ) => {
+      const existingKeysBefore = new Set(
+        stateRef.current.tasks.map((t) => `${t.date}|${t.title.toLowerCase().trim()}`)
+      );
       let addedCount = 0;
+      if (options.addMilestoneTasks && plan.milestoneTasks.length > 0) {
+        for (const task of plan.milestoneTasks) {
+          const key = `${task.date}|${task.title.toLowerCase().trim()}`;
+          if (!existingKeysBefore.has(key)) {
+            existingKeysBefore.add(key);
+            addedCount += 1;
+          }
+        }
+      }
       setState((prev) => {
         const nextTasks = [...prev.tasks];
         if (options.addMilestoneTasks && plan.milestoneTasks.length > 0) {
@@ -1916,7 +1984,6 @@ export default function App() {
             if (!existingKeys.has(key)) {
               existingKeys.add(key);
               nextTasks.push(task);
-              addedCount += 1;
             }
           }
         }
@@ -1943,7 +2010,19 @@ export default function App() {
 
   const applyAiExamPlan = useCallback(
     (proposal: ExamPlanProposal) => {
+      const existingKeysBefore = new Set(
+        stateRef.current.tasks.map((t) => `${t.date}|${t.title.toLowerCase().trim()}`)
+      );
       let addedCount = 0;
+      if (proposal.milestoneTasks.length > 0) {
+        for (const t of proposal.milestoneTasks) {
+          const key = `${t.date}|${t.title.toLowerCase().trim()}`;
+          if (!existingKeysBefore.has(key)) {
+            existingKeysBefore.add(key);
+            addedCount += 1;
+          }
+        }
+      }
       const baseId = Date.now();
       const isLocal = proposal.examType === 'local';
 
@@ -1966,7 +2045,6 @@ export default function App() {
                 duration: t.duration,
                 done: false,
               });
-              addedCount += 1;
             }
           });
         }
@@ -2245,7 +2323,16 @@ export default function App() {
   };
 
   const clearAllData = () => {
-    hydrationDoneRef.current = true;
+    hydrationDoneRef.current = false;
+    timerModifiedRef.current = true;
+    stopTimerAlarm();
+    endAtRef.current = null;
+    completedRef.current = false;
+    setTimerRunning(false);
+    setTimerActive(false);
+    setRemainingSec(durationSec);
+    setCompletedSessionInfo(null);
+    setReminderInput('19:00');
     const empty = createEmptyAppState();
     void clearAllPersistedData();
     if (nativeAndroid) {
@@ -2257,6 +2344,11 @@ export default function App() {
       void setNativeAlarmSound({ soundId: 'classic_chime', customUri: '', customLabel: '' });
     }
     setState(empty);
+    setSessions([]);
+    setActiveId(newSessionId());
+    setMemory({});
+    setMemoryNote('');
+    setConfirmDeleteChatId(null);
     setChatResetKey((n) => n + 1);
     setConfirmClearOpen(false);
     showToast('Local data cleared');
@@ -2280,6 +2372,7 @@ export default function App() {
     { id: 'routine', label: 'Routine', Icon: CalendarDays },
     { id: 'analytics', label: 'Progress', Icon: BarChart3 },
     { id: 'updates', label: 'Tips', Icon: Lightbulb },
+    { id: 'history', label: 'History', Icon: History },
     { id: 'settings', label: 'Settings', Icon: Settings },
   ];
   const primaryNav = NAV_ITEMS.slice(0, 4);
@@ -3100,6 +3193,12 @@ export default function App() {
             todayISO={today}
             currentWeeklySystem={effectiveWeeklySystem}
             customDayKeys={customRoutineDayKeys}
+            sessions={sessions}
+            setSessions={setSessions}
+            activeId={activeId}
+            setActiveId={setActiveId}
+            memory={memory}
+            setMemory={setMemory}
             examContext={{
               examName: effectiveExamName,
               examStartDate: effectiveExamStartDate,
@@ -3112,6 +3211,98 @@ export default function App() {
             onResetRoutine={resetRoutineToDefault}
             onNotify={showToast}
           />
+        </section>
+
+        {/* History */}
+        <section className={`page page-narrow ${activePage === 'history' ? 'active' : ''}`}>
+          <header className="page-head">
+            <div>
+              <h1>Chat history</h1>
+              <p>Saved conversations on this device.</p>
+            </div>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                setActiveId(newSessionId());
+                setConfirmDeleteChatId(null);
+                navigate('chat');
+              }}
+            >
+              <Plus size={16} aria-hidden="true" />
+              New chat
+            </button>
+          </header>
+
+          <div className="block">
+            <div className="block-head">
+              <h2>Conversations</h2>
+              <span className="row-meta">
+                {sessions.length} {sessions.length === 1 ? 'chat' : 'chats'}
+              </span>
+            </div>
+            {sessions.length === 0 ? (
+              <div className="empty">
+                <p>No saved chats yet. Start a conversation in Chat to keep it here.</p>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setActiveId(newSessionId());
+                    navigate('chat');
+                  }}
+                >
+                  Open Chat
+                </button>
+              </div>
+            ) : (
+              sessions.map((s) => (
+                <div key={s.id} className={`row history-row ${s.id === activeId ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className="history-open"
+                    onClick={() => openHistoryChat(s.id)}
+                  >
+                    <span className="row-title history-title">
+                      <span className="history-title-text">{s.topic || s.title}</span>
+                      {s.id === activeId && <span className="tag accent">Current</span>}
+                    </span>
+                    <span className="row-meta">
+                      {new Date(s.updatedAt).toLocaleDateString()} · {s.messages.length}{' '}
+                      {s.messages.length === 1 ? 'message' : 'messages'}
+                    </span>
+                  </button>
+                  {confirmDeleteChatId === s.id ? (
+                    <div className="routine-chat-panel-confirm">
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => setConfirmDeleteChatId(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small routine-chat-danger-btn"
+                        onClick={() => handleConfirmDeleteHistoryChat(s.id)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      onClick={() => setConfirmDeleteChatId(s.id)}
+                      aria-label={`Delete chat: ${s.topic || s.title}`}
+                    >
+                      <Trash2 size={16} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </section>
 
         {/* Settings */}
@@ -3236,6 +3427,56 @@ export default function App() {
                 <p>After the first load the app works offline. Chat research needs internet.</p>
               </div>
               <button type="button" className="btn" onClick={handleInstallClick}>Install app</button>
+            </div>
+          </div>
+
+          <div className="block" id="settings-memory">
+            <div className="block-head">
+              <div>
+                <h2>AI memory</h2>
+                <p>Preferences saved from your chats. The assistant follows these.</p>
+              </div>
+            </div>
+            {Object.keys(memory).length === 0 ? (
+              <p className="fine memory-empty">
+                No saved preferences yet. Tell Chat your wake-up time, sleep target, or schedule, or add one below.
+              </p>
+            ) : (
+              Object.entries(memory).map(([key, value]) => (
+                <div key={key} className="setting memory-setting">
+                  <label className="memory-field">
+                    <span className="row-meta">
+                      {key.startsWith('note_') ? 'Note' : memoryLabel(key)}
+                    </span>
+                    <input
+                      value={value}
+                      maxLength={200}
+                      onChange={(e) => setMemory((prev) => ({ ...prev, [key]: e.target.value }))}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    onClick={() => setMemory((prev) => applyMemoryUpdate(prev, { remove: [key] }))}
+                    aria-label={`Forget ${memoryLabel(key)}`}
+                  >
+                    <Trash2 size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              ))
+            )}
+            <div className="memory-add-row">
+              <input
+                value={memoryNote}
+                maxLength={200}
+                placeholder="e.g. Wake at 4 AM, total sleep 7 hours"
+                aria-label="Add a preference"
+                onChange={(e) => setMemoryNote(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && addMemoryNote()}
+              />
+              <button type="button" className="btn" onClick={addMemoryNote}>
+                Add
+              </button>
             </div>
           </div>
 

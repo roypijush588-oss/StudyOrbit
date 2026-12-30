@@ -7,9 +7,7 @@ import {
   ChevronDown,
   ExternalLink,
   FileText,
-  Brain,
   Globe,
-  History,
   Image as ImageIcon,
   Loader2,
   Mic,
@@ -20,7 +18,6 @@ import {
   Sparkles,
   Square,
   SquarePen,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo } from '../data/studySystem';
@@ -29,11 +26,7 @@ import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
 import { apiUrl } from '../utils/api';
 import {
   applyMemoryUpdate,
-  loadMemory,
-  loadSessions,
   newSessionId,
-  saveMemory,
-  saveSessions,
   sessionTitle,
   type ChatMemory,
   type ChatSession,
@@ -77,7 +70,7 @@ export type VerificationStatus =
   | 'local'
   | 'none';
 
-interface ChatMessage {
+export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -108,6 +101,12 @@ interface RoutineAssistantChatProps {
   todayISO: string;
   currentWeeklySystem: Record<DayKey, DayPlanData>;
   customDayKeys: DayKey[];
+  sessions: ChatSession<ChatMessage>[];
+  setSessions: React.Dispatch<React.SetStateAction<ChatSession<ChatMessage>[]>>;
+  activeId: string;
+  setActiveId: React.Dispatch<React.SetStateAction<string>>;
+  memory: ChatMemory;
+  setMemory: React.Dispatch<React.SetStateAction<ChatMemory>>;
   examContext?: {
     examName: string;
     examStartDate: string;
@@ -209,11 +208,6 @@ const renderFormattedText = (text: string): React.ReactNode => {
   });
 };
 
-const memoryLabel = (key: string): string => {
-  const text = key.replace(/_/g, ' ');
-  return text.charAt(0).toUpperCase() + text.slice(1);
-};
-
 // Short text form of a proposal, so follow-up messages still know its times.
 const planNote = (m: ChatMessage): string | undefined => {
   const days = m.routineProposal?.days || m.examPlanProposal?.days || [];
@@ -226,17 +220,18 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   todayISO,
   currentWeeklySystem,
   customDayKeys,
+  sessions,
+  setSessions,
+  activeId,
+  setActiveId,
+  memory,
+  setMemory,
   examContext,
   onApplyRoutineDays,
   onApplyExamPlan,
   onResetRoutine,
   onNotify,
 }) => {
-  const [sessions, setSessions] = useState<ChatSession<ChatMessage>[]>(() => loadSessions<ChatMessage>());
-  const [activeId, setActiveId] = useState(() => sessions[0]?.id || newSessionId());
-  const [memory, setMemory] = useState<ChatMemory>(() => loadMemory());
-  const [panel, setPanel] = useState<'history' | 'memory' | null>(null);
-  const [note, setNote] = useState('');
   const [sendingId, setSendingId] = useState('');
   const messages = sessions.find((s) => s.id === activeId)?.messages || [];
 
@@ -280,12 +275,9 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
-    saveSessions(sessions);
-  }, [sessions]);
-
-  useEffect(() => {
-    saveMemory(memory);
-  }, [memory]);
+    setAttachments([]);
+    setStatusError('');
+  }, [activeId]);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -511,7 +503,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       return;
     }
 
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setStatusError('Microphone recording is not supported on this device. You can upload an audio file instead.');
       return;
     }
@@ -520,14 +512,20 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
-        ? 'audio/webm'
-        : MediaRecorder.isTypeSupported('audio/mp4')
-          ? 'audio/mp4'
-          : '';
+      const mimeType =
+        typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
       // Speech stays clear at 32 kbps and allows about ten minutes of recording.
       const options: MediaRecorderOptions = { audioBitsPerSecond: 32000, ...(mimeType ? { mimeType } : {}) };
-      const recorder = new MediaRecorder(stream, options);
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, options);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
       audioChunksRef.current = [];
       let recordedBytes = 0;
       recorder.ondataavailable = (ev) => {
@@ -584,7 +582,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     const attachmentNames = currentAttachments.map((a) => a.name);
 
     const userMessage: ChatMessage = {
-      id: `u-${Date.now()}`,
+      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
       text: trimmed || 'Please create a balanced study routine from the attached file(s).',
       attachmentNames: attachmentNames.length > 0 ? attachmentNames : undefined,
@@ -595,7 +593,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     const chatId = activeId;
     updateChat(chatId, (prev) => [...prev, userMessage], true);
     setSendingId(chatId);
-    setPanel(null);
     setInput('');
     setAttachments([]);
     setStatusError('');
@@ -660,7 +657,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       }
 
       const assistantMessage: ChatMessage = {
-        id: `a-${Date.now()}`,
+        id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant',
         text: typeof payload.reply === 'string' ? payload.reply : 'Here is your study plan update.',
         routineProposal: payload.routineProposal || null,
@@ -675,14 +672,24 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
         createdAt: Date.now(),
       };
 
-      if (payload.memoryUpdate) {
+      if (payload.memoryUpdate && typeof payload.memoryUpdate === 'object' && !Array.isArray(payload.memoryUpdate)) {
+        const setObj =
+          payload.memoryUpdate.set &&
+          typeof payload.memoryUpdate.set === 'object' &&
+          !Array.isArray(payload.memoryUpdate.set)
+            ? payload.memoryUpdate.set
+            : null;
+        const hasValidSet = Boolean(
+          setObj && Object.values(setObj).some((v) => typeof v === 'string' && v.trim().length > 0)
+        );
         setMemory((prev) => applyMemoryUpdate(prev, payload.memoryUpdate));
-        if (Object.keys(payload.memoryUpdate.set || {}).length > 0) onNotify('Saved to memory');
+        if (hasValidSet) onNotify('Saved to memory');
       }
       updateChat(chatId, (prev) => [...prev, assistantMessage]);
-      if (typeof payload.topic === 'string') {
+      const nextTopic = typeof payload.topic === 'string' ? payload.topic.trim() : '';
+      if (nextTopic) {
         setSessions((prev) =>
-          prev.map((s) => (s.id === chatId ? { ...s, topic: payload.topic } : s))
+          prev.map((s) => (s.id === chatId ? { ...s, topic: nextTopic } : s))
         );
       }
     } catch (err) {
@@ -695,7 +702,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       updateChat(chatId, (prev) => [
         ...prev,
         {
-          id: `e-${Date.now()}`,
+          id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'assistant',
           text: msg,
           isError: true,
@@ -704,6 +711,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       ]);
     } finally {
       setSending(false);
+      setSendingId('');
     }
   };
 
@@ -725,26 +733,10 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     );
   };
 
-  const openChat = (id: string) => {
-    setActiveId(id);
+  const handleNewChat = () => {
+    setActiveId(newSessionId());
     setAttachments([]);
     setStatusError('');
-    setPanel(null);
-  };
-
-  const handleNewChat = () => openChat(newSessionId());
-
-  const handleDeleteChat = (id: string) => {
-    if (!window.confirm('Delete this chat? This cannot be undone.')) return;
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    if (id === activeId) setActiveId(newSessionId());
-  };
-
-  const addNote = () => {
-    const value = note.trim();
-    if (!value) return;
-    setMemory((prev) => ({ ...prev, [`note_${Date.now().toString(36)}`]: value }));
-    setNote('');
   };
 
   const activeModelLabel = model === 'gemini-helium' ? 'Balanced' : 'Fast';
@@ -899,26 +891,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
           <button
             type="button"
             className="routine-chat-top-btn"
-            onClick={() => setPanel((p) => (p === 'history' ? null : 'history'))}
-            aria-expanded={panel === 'history'}
-            aria-label="Chat history"
-          >
-            <History size={15} />
-            <span className="routine-chat-top-btn-label">History</span>
-          </button>
-          <button
-            type="button"
-            className="routine-chat-top-btn"
-            onClick={() => setPanel((p) => (p === 'memory' ? null : 'memory'))}
-            aria-expanded={panel === 'memory'}
-            aria-label="Saved preferences"
-          >
-            <Brain size={15} />
-            <span className="routine-chat-top-btn-label">Memory</span>
-          </button>
-          <button
-            type="button"
-            className="routine-chat-top-btn"
             onClick={handleNewChat}
             title="Start new chat"
             aria-label="Start new chat"
@@ -928,73 +900,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
           </button>
         </div>
       </div>
-
-      {panel === 'history' && (
-        <div className="routine-chat-panel" role="region" aria-label="Chat history">
-          {sessions.length === 0 && <p className="routine-chat-panel-empty">No saved chats yet.</p>}
-          {sessions.map((s) => (
-            <div key={s.id} className={`routine-chat-panel-row ${s.id === activeId ? 'active' : ''}`}>
-              <button type="button" className="routine-chat-panel-open" onClick={() => openChat(s.id)}>
-                <span className="routine-chat-panel-title">{s.topic || s.title}</span>
-                <span className="routine-chat-panel-meta">
-                  {new Date(s.updatedAt).toLocaleDateString()} · {s.messages.length} messages
-                </span>
-              </button>
-              <button
-                type="button"
-                className="routine-chat-tool-btn"
-                onClick={() => handleDeleteChat(s.id)}
-                aria-label={`Delete chat: ${s.topic || s.title}`}
-              >
-                <Trash2 size={15} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {panel === 'memory' && (
-        <div className="routine-chat-panel" role="region" aria-label="Saved preferences">
-          <p className="routine-chat-panel-empty">Saved automatically from your chats. The assistant follows these.</p>
-          {Object.entries(memory).map(([key, value]) => (
-            <div key={key} className="routine-chat-panel-row">
-              <label className="routine-chat-panel-open">
-                <span className="routine-chat-panel-meta">
-                  {key.startsWith('note_') ? 'Note' : memoryLabel(key)}
-                </span>
-                <input
-                  className="routine-chat-panel-input"
-                  value={value}
-                  maxLength={200}
-                  onChange={(e) => setMemory((prev) => ({ ...prev, [key]: e.target.value }))}
-                />
-              </label>
-              <button
-                type="button"
-                className="routine-chat-tool-btn"
-                onClick={() => setMemory((prev) => applyMemoryUpdate(prev, { remove: [key] }))}
-                aria-label={`Forget ${memoryLabel(key)}`}
-              >
-                <Trash2 size={15} />
-              </button>
-            </div>
-          ))}
-          <div className="routine-chat-panel-row">
-            <input
-              className="routine-chat-panel-input"
-              value={note}
-              maxLength={200}
-              placeholder="e.g. Wake at 4 AM, total sleep 7 hours"
-              aria-label="Add a preference"
-              onChange={(e) => setNote(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && addNote()}
-            />
-            <button type="button" className="small-btn" onClick={addNote}>
-              Add
-            </button>
-          </div>
-        </div>
-      )}
 
       <div className="routine-chat-thread" aria-live="polite">
         <div className="routine-chat-stream">

@@ -157,6 +157,7 @@ const buildPhasesForTimeline = (todayISO: string, examStartISO: string): PhaseIn
 
   if (totalDays <= 14) {
     const mid = shiftISODate(todayISO, Math.max(0, Math.floor(totalDays * 0.55)));
+    const p2Start = mid < examStartISO ? shiftISODate(mid, 1) : examStartISO;
     return [
       {
         phase: 1,
@@ -173,7 +174,7 @@ const buildPhasesForTimeline = (todayISO: string, examStartISO: string): PhaseIn
       },
       {
         phase: 2,
-        period: formatShortRange(mid, examStartISO),
+        period: formatShortRange(p2Start, examStartISO),
         title: 'Final Exam Execution',
         mission: 'First-paper readiness & calm recall',
         tagline: 'Shift 60% focus to your opening paper while keeping core formulas sharp.',

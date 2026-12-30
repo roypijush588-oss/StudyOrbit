@@ -228,6 +228,7 @@ const sanitizeCustomWeeklySystem = (
     if (!meta || !isPlainObject(rawPlan) || !Array.isArray(rawPlan.slots)) continue;
 
     const slots: RoutineSlot[] = [];
+    const usedIds = new Set<string>();
     for (let i = 0; i < rawPlan.slots.length && slots.length < 30; i++) {
       const s = rawPlan.slots[i];
       if (!isPlainObject(s)) continue;
@@ -239,10 +240,16 @@ const sanitizeCustomWeeklySystem = (
         typeof s.meta === 'string' && s.meta.trim() ? s.meta.trim().slice(0, 100) : 'Scheduled';
       const rawCat = typeof s.category === 'string' ? s.category.trim().toLowerCase() : '';
       const category = (VALID_SLOT_CATEGORIES.has(rawCat) ? rawCat : 'study') as SlotCategory;
-      const id =
+      const baseId =
         typeof s.id === 'string' && s.id.trim()
           ? s.id.trim().slice(0, 48)
           : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
+      let id = baseId;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `${baseId.slice(0, 42)}-${suffix++}`;
+      }
+      usedIds.add(id);
       slots.push({
         id,
         start,

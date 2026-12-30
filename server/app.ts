@@ -196,21 +196,27 @@ function rateLimitAi(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-// Calls Gemini with one retry for transient errors. The SDK's timeout applies to
-// each attempt, so the race below is what bounds the call as a whole.
+const PRIMARY_FALLBACK_TIMEOUT_MS = 15_000;
+const MIN_FALLBACK_BUDGET_MS = Math.min(2_500, Math.max(250, Math.floor(UPSTREAM_DEADLINE_MS * 0.25)));
+
+// Calls Gemini bounded by both the overall deadline and an optional per-attempt cap.
+// Passing maxRetries: 0 avoids silent SDK backoff loops on 429/timeout when a fallback exists.
 async function callUpstream<T>(
   deadline: number,
-  call: (options: { timeout: number; maxRetries: number }) => Promise<T>
+  call: (options: { timeout: number; maxRetries: number }) => Promise<T>,
+  opts?: { maxRetries?: number; attemptTimeoutMs?: number }
 ): Promise<T> {
   const remaining = Math.max(1, deadline - Date.now());
+  const timeout = opts?.attemptTimeoutMs ? Math.max(1, Math.min(remaining, opts.attemptTimeoutMs)) : remaining;
+  const maxRetries = opts?.maxRetries ?? 1;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       reject(Object.assign(new Error('Upstream request timed out'), { name: 'TimeoutError' }));
-    }, remaining);
+    }, timeout);
   });
   try {
-    return await Promise.race([call({ timeout: remaining, maxRetries: 1 }), expired]);
+    return await Promise.race([call({ timeout, maxRetries }), expired]);
   } finally {
     clearTimeout(timer);
   }
@@ -395,6 +401,7 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
   if (!Array.isArray(raw.slots) || raw.slots.length === 0) return null;
 
   const slots: RoutineSlot[] = [];
+  const usedIds = new Set<string>();
   for (let i = 0; i < raw.slots.length && slots.length < 30; i++) {
     const s = raw.slots[i];
     if (!isRecord(s)) continue;
@@ -406,7 +413,13 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
     const rawCategory = typeof s.category === 'string' ? s.category.trim().toLowerCase() : '';
     const category = (VALID_CATEGORIES.has(rawCategory) ? rawCategory : 'study') as SlotCategory;
     const providedId = cleanString(s.id, 48).replace(/[^a-zA-Z0-9_-]/g, '');
-    const id = providedId || `${meta.prefix}-ai-${slots.length + 1}`;
+    const baseId = providedId || `${meta.prefix}-ai-${slots.length + 1}`;
+    let id = baseId;
+    let suffix = 2;
+    while (usedIds.has(id)) {
+      id = `${baseId.slice(0, 42)}-${suffix++}`;
+    }
+    usedIds.add(id);
     slots.push({
       id,
       start,
@@ -436,6 +449,8 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
 }
 
 const MAX_MEMORY_ITEMS = 30;
+const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isBlockedKey = (key: string): boolean => BLOCKED_KEYS.has(key) || key in Object.prototype;
 
 function sanitizeMemory(raw: unknown): Record<string, string> {
   if (!isRecord(raw)) return {};
@@ -443,7 +458,7 @@ function sanitizeMemory(raw: unknown): Record<string, string> {
   for (const [rawKey, rawValue] of Object.entries(raw)) {
     const key = rawKey.trim().slice(0, 40);
     const value = cleanString(rawValue, 200).replace(/\s+/g, ' ');
-    if (!key || !value || key in Object.prototype) continue;
+    if (!key || !value || isBlockedKey(key)) continue;
     entries.push([key, value]);
     if (entries.length >= MAX_MEMORY_ITEMS) break;
   }
@@ -456,8 +471,9 @@ function extractMemoryUpdate(text: string): {
   topic: string;
 } {
   const fenceRegex = /```memory-json\s*([\s\S]*?)```/gi;
+  const unclosedFenceRegex = /```memory-json[\s\S]*$/i;
   const set: Record<string, unknown> = {};
-  const remove: string[] = [];
+  const removeSet = new Set<string>();
   let topic = '';
   for (const match of text.matchAll(fenceRegex)) {
     try {
@@ -466,19 +482,26 @@ function extractMemoryUpdate(text: string): {
       topic = cleanString(parsed.topic, 80) || topic;
       if (isRecord(parsed.set)) Object.assign(set, sanitizeMemory(parsed.set));
       if (Array.isArray(parsed.remove)) {
-        remove.push(...parsed.remove.filter((k): k is string => typeof k === 'string'));
+        for (const rawKey of parsed.remove) {
+          if (typeof rawKey !== 'string') continue;
+          const key = rawKey.trim().slice(0, 40);
+          if (key && !isBlockedKey(key) && removeSet.size < MAX_MEMORY_ITEMS) {
+            removeSet.add(key);
+          }
+        }
       }
     } catch {
       // A malformed block is dropped; the reply itself is still useful.
     }
   }
   const cleanSet = sanitizeMemory(set);
+  const remove = Array.from(removeSet);
   return {
-    cleanedReply: text.replace(fenceRegex, '').trim(),
+    cleanedReply: text.replace(fenceRegex, '').replace(unclosedFenceRegex, '').trim(),
     topic,
     memoryUpdate:
       Object.keys(cleanSet).length || remove.length
-        ? { set: cleanSet, remove: remove.slice(0, MAX_MEMORY_ITEMS) }
+        ? { set: cleanSet, remove }
         : null,
   };
 }
@@ -488,20 +511,23 @@ function extractRoutineProposal(text: string): {
   routineProposal: RoutineProposal | null;
 } {
   const fenceRegex = /```routine-json\s*([\s\S]*?)```/i;
+  const unclosedFenceRegex = /```routine-json[\s\S]*$/i;
+  const stripFences = (raw: string) =>
+    raw.replace(/```routine-json\s*[\s\S]*?```/gi, '').replace(unclosedFenceRegex, '').trim();
   const match = text.match(fenceRegex);
   if (!match) {
-    return { cleanedReply: text.trim(), routineProposal: null };
+    return { cleanedReply: stripFences(text), routineProposal: null };
   }
 
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(match[1].trim());
   } catch {
-    return { cleanedReply: text.trim(), routineProposal: null };
+    return { cleanedReply: stripFences(text), routineProposal: null };
   }
 
   if (!isRecord(parsed) || !Array.isArray(parsed.days)) {
-    return { cleanedReply: text.trim(), routineProposal: null };
+    return { cleanedReply: stripFences(text), routineProposal: null };
   }
 
   const deduped = new Map<DayKey, DayPlanData>();
@@ -513,13 +539,13 @@ function extractRoutineProposal(text: string): {
   }
 
   if (deduped.size === 0) {
-    return { cleanedReply: text.trim(), routineProposal: null };
+    return { cleanedReply: stripFences(text), routineProposal: null };
   }
 
   const summary =
     cleanString(parsed.summary, 200) ||
     `Updated routine for ${deduped.size} day${deduped.size === 1 ? '' : 's'}`;
-  const cleanedReply = text.replace(fenceRegex, '').trim();
+  const cleanedReply = stripFences(text);
 
   return {
     cleanedReply:
@@ -571,20 +597,23 @@ function extractExamPlanProposal(text: string): {
   examPlanProposal: ExamPlanProposal | null;
 } {
   const fenceRegex = /```exam-plan-json\s*([\s\S]*?)```/i;
+  const unclosedFenceRegex = /```exam-plan-json[\s\S]*$/i;
+  const stripFences = (raw: string) =>
+    raw.replace(/```exam-plan-json\s*[\s\S]*?```/gi, '').replace(unclosedFenceRegex, '').trim();
   const match = text.match(fenceRegex);
   if (!match) {
-    return { cleanedReply: text.trim(), examPlanProposal: null };
+    return { cleanedReply: stripFences(text), examPlanProposal: null };
   }
 
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(match[1].trim());
   } catch {
-    return { cleanedReply: text.trim(), examPlanProposal: null };
+    return { cleanedReply: stripFences(text), examPlanProposal: null };
   }
 
   if (!isRecord(parsed)) {
-    return { cleanedReply: text.trim(), examPlanProposal: null };
+    return { cleanedReply: stripFences(text), examPlanProposal: null };
   }
 
   const rawExams = Array.isArray(parsed.exams) ? parsed.exams : [];
@@ -604,7 +633,7 @@ function extractExamPlanProposal(text: string): {
     : exams[0]?.date || '';
 
   if (!examStartDate) {
-    return { cleanedReply: text.trim(), examPlanProposal: null };
+    return { cleanedReply: stripFences(text), examPlanProposal: null };
   }
 
   const examName = cleanString(parsed.examName, 80) || 'Upcoming Exam';
@@ -676,7 +705,7 @@ function extractExamPlanProposal(text: string): {
     }
   }
 
-  const cleanedReply = text.replace(fenceRegex, '').trim();
+  const cleanedReply = stripFences(text);
   const summary =
     cleanString(parsed.summary, 200) ||
     `${examName} schedule & study plan (${exams.length} paper${exams.length === 1 ? '' : 's'})`;
@@ -1163,7 +1192,13 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
 
   const topic = cleanString(body.topic, 80);
   const recentTopics = Array.isArray(body.recentTopics)
-    ? body.recentTopics.map((t) => cleanString(t, 80)).filter(Boolean).slice(0, 5)
+    ? Array.from(
+        new Set(
+          body.recentTopics
+            .map((t) => cleanString(t, 80))
+            .filter((t) => Boolean(t) && t.toLowerCase() !== topic.toLowerCase())
+        )
+      ).slice(0, 5)
     : [];
   if (topic) {
     inputBlocks.push({ type: 'text', text: `Current topic of this chat: ${topic}` });
@@ -1224,41 +1259,85 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   const deadline = Date.now() + UPSTREAM_DEADLINE_MS;
   try {
     const client = getAiClient();
+    let activeModel = model;
     let usedSearch = wantSearch;
     let searchFallbackNotice = '';
     let interaction: Awaited<ReturnType<typeof client.interactions.create>>;
 
+    const canFallbackToFast =
+      model === 'gemini-helium' && UPSTREAM_DEADLINE_MS > PRIMARY_FALLBACK_TIMEOUT_MS + MIN_FALLBACK_BUDGET_MS;
+
     try {
-      interaction = await callUpstream(deadline, (options) => client.interactions.create({
-        model,
-        input: inputBlocks as never,
-        system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
-        ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
-        ...(wantSearch ? { tools: [{ type: 'google_search' }] } : {}),
-        store: false,
-      }, options));
+      interaction = await callUpstream(
+        deadline,
+        (options) =>
+          client.interactions.create(
+            {
+              model,
+              input: inputBlocks as never,
+              system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
+              ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
+              ...(wantSearch ? { tools: [{ type: 'google_search' }] } : {}),
+              store: false,
+            },
+            options
+          ),
+        {
+          // Avoid silent SDK retry backoff on search or when a fast fallback model is available.
+          maxRetries: wantSearch || canFallbackToFast ? 0 : 1,
+          attemptTimeoutMs: canFallbackToFast ? PRIMARY_FALLBACK_TIMEOUT_MS : undefined,
+        }
+      );
     } catch (firstErr) {
       const mappedFirst = formatApiError(firstErr);
-      // Gracefully fall back without Search grounding if search quota is temporarily busy,
-      // while explicitly surfacing an honest verification warning to the user.
-      if (wantSearch && mappedFirst.status === 429) {
+      const remainingMs = deadline - Date.now();
+      const searchRateLimited = wantSearch && mappedFirst.status === 429;
+      const primaryTimedOutOrUnavailable =
+        model === 'gemini-helium' &&
+        (mappedFirst.status === 504 || mappedFirst.status === 503 || mappedFirst.status === 429);
+
+      if ((searchRateLimited || primaryTimedOutOrUnavailable) && remainingMs > MIN_FALLBACK_BUDGET_MS) {
+        const useFastFallback = primaryTimedOutOrUnavailable;
+        activeModel = useFastFallback ? 'gemini-3.5-flash-lite' : model;
         usedSearch = false;
-        searchFallbackNotice =
-          'Live web search is temporarily unavailable due to rate limits. Please double-check any official exam dates before locking them.';
+
+        if (searchRateLimited) {
+          searchFallbackNotice =
+            'Live web search is temporarily unavailable due to rate limits. Please double-check any official exam dates before locking them.';
+        } else if (wantSearch) {
+          searchFallbackNotice =
+            'Balanced mode with web search took too long, so this reply used Fast mode without web search. Please double-check any official exam dates.';
+        } else {
+          searchFallbackNotice =
+            'Balanced mode timed out, so this reply used Fast mode to respond quickly.';
+        }
+
+        const fallbackNote = wantSearch
+          ? '[Note: Live web search could not run right now. Do NOT claim official dates are verified from web search; explicitly mark any official exam dates as tentative/unverified and advise the student to confirm them.]'
+          : '[Note: Respond concisely and directly using the saved preferences and routine above.]';
         const fallbackBlocks = [
           ...inputBlocks,
           {
             type: 'text',
-            text: '[Note: Live web search could not run right now due to rate limits. Do NOT claim official dates are verified from web search; explicitly mark any official exam dates as tentative/unverified and advise the student to confirm them.]',
+            text: fallbackNote,
           },
         ];
-        interaction = await callUpstream(deadline, (options) => client.interactions.create({
-          model,
-          input: fallbackBlocks as never,
-          system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
-          ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
-          store: false,
-        }, options));
+
+        interaction = await callUpstream(
+          deadline,
+          (options) =>
+            client.interactions.create(
+              {
+                model: activeModel,
+                input: fallbackBlocks as never,
+                system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
+                ...(activeModel === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
+                store: false,
+              },
+              options
+            ),
+          { maxRetries: 0 }
+        );
       } else {
         throw firstErr;
       }
@@ -1299,7 +1378,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       sources,
       verificationStatus,
       verificationNotice: searchFallbackNotice || undefined,
-      modelUsed: model,
+      modelUsed: activeModel,
       searchUsed: usedSearch,
     });
   } catch (err) {

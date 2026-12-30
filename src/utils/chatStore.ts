@@ -60,19 +60,53 @@ export const sessionTitle = (messages: StoredMessage[]): string =>
 export function loadSessions<M extends StoredMessage = StoredMessage>(): ChatSession<M>[] {
   const raw = read(SESSIONS_KEY);
   if (Array.isArray(raw)) {
-    return raw
-      .filter((s) => s && typeof s.id === 'string' && Array.isArray(s.messages))
-      .map((s) => ({ ...s, messages: s.messages.filter(isMessage) }));
+    const parsed: ChatSession<M>[] = [];
+    for (const s of raw) {
+      if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !Array.isArray(s.messages)) continue;
+      const cleanMsgs = s.messages
+        .filter(isMessage)
+        .map((m: M) => ({
+          ...m,
+          createdAt:
+            typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) && m.createdAt > 0
+              ? m.createdAt
+              : Date.now(),
+        }));
+      if (cleanMsgs.length === 0) continue;
+      const updatedAt =
+        typeof s.updatedAt === 'number' && Number.isFinite(s.updatedAt) && s.updatedAt > 0
+          ? s.updatedAt
+          : cleanMsgs[cleanMsgs.length - 1].createdAt;
+      const title =
+        typeof s.title === 'string' && s.title.trim() ? s.title.trim() : sessionTitle(cleanMsgs);
+      const topic =
+        typeof s.topic === 'string' && s.topic.trim() ? s.topic.trim() : undefined;
+      parsed.push({
+        id: s.id,
+        title,
+        ...(topic ? { topic } : {}),
+        updatedAt,
+        messages: cleanMsgs,
+      });
+    }
+    return parsed.sort((a, b) => b.updatedAt - a.updatedAt);
   }
   const legacy = read(LEGACY_CHAT_KEY);
   const messages = (Array.isArray(legacy) ? legacy.filter(isMessage) : []) as M[];
   if (messages.length === 0) return [];
+  const normalizedMessages = messages.map((m) => ({
+    ...m,
+    createdAt:
+      typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) && m.createdAt > 0
+        ? m.createdAt
+        : Date.now(),
+  })) as M[];
   return [
     {
       id: newSessionId(),
-      title: sessionTitle(messages),
-      updatedAt: messages[messages.length - 1].createdAt || Date.now(),
-      messages,
+      title: sessionTitle(normalizedMessages),
+      updatedAt: normalizedMessages[normalizedMessages.length - 1].createdAt,
+      messages: normalizedMessages,
     },
   ];
 }
@@ -104,9 +138,24 @@ export const saveMemory = (memory: ChatMemory): void => {
   write(MEMORY_KEY, memory);
 };
 
+const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isBlockedKey = (key: string): boolean => BLOCKED_KEYS.has(key) || key in Object.prototype;
+
 export function applyMemoryUpdate(memory: ChatMemory, update: MemoryUpdate): ChatMemory {
-  const next = { ...memory, ...(update.set || {}) };
-  for (const key of update.remove || []) delete next[key];
+  const next: ChatMemory = { ...memory };
+  if (update.set && typeof update.set === 'object' && !Array.isArray(update.set)) {
+    for (const [rawKey, rawValue] of Object.entries(update.set)) {
+      const key = rawKey.trim().slice(0, 40);
+      if (!key || isBlockedKey(key) || typeof rawValue !== 'string') continue;
+      const value = rawValue.trim().slice(0, 200);
+      if (!value) continue;
+      next[key] = value;
+    }
+  }
+  for (const rawKey of Array.isArray(update.remove) ? update.remove : []) {
+    const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (key && !isBlockedKey(key)) delete next[key];
+  }
   // The oldest facts make room for new ones.
   return Object.fromEntries(Object.entries(next).slice(-MAX_MEMORY_ITEMS));
 }

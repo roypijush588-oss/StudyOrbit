@@ -11772,6 +11772,26 @@ var Globe = createLucideIcon("globe", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var History = createLucideIcon("history", [
+	["path", {
+		d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+		key: "1357e3"
+	}],
+	["path", {
+		d: "M3 3v5h5",
+		key: "1xhq8a"
+	}],
+	["path", {
+		d: "M12 7v5l4 2",
+		key: "1fdv2h"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var House = createLucideIcon("house", [["path", {
 	d: "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8",
 	key: "5wwlr5"
@@ -11785,7 +11805,7 @@ var House = createLucideIcon("house", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var Image = createLucideIcon("image", [
+var Image$1 = createLucideIcon("image", [
 	["rect", {
 		width: "18",
 		height: "18",
@@ -13762,6 +13782,7 @@ var buildPhasesForTimeline = (todayISO, examStartISO) => {
 	const totalDays = Math.max(0, daysBetweenISO(todayISO, examStartISO));
 	if (totalDays <= 14) {
 		const mid = shiftISODate(todayISO, Math.max(0, Math.floor(totalDays * .55)));
+		const p2Start = mid < examStartISO ? shiftISODate(mid, 1) : examStartISO;
 		return [{
 			phase: 1,
 			period: formatShortRange(todayISO, mid),
@@ -13776,7 +13797,7 @@ var buildPhasesForTimeline = (todayISO, examStartISO) => {
 			]
 		}, {
 			phase: 2,
-			period: formatShortRange(mid, examStartISO),
+			period: formatShortRange(p2Start, examStartISO),
 			title: "Final Exam Execution",
 			mission: "First-paper readiness & calm recall",
 			tagline: "Shift 60% focus to your opening paper while keeping core formulas sharp.",
@@ -14198,6 +14219,149 @@ var apiBaseUrl = (Capacitor.isNativePlatform() ? PRODUCTION_API_BASE_URL : "").r
 function apiUrl(path) {
 	return `${apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
 }
+// src/utils/chatStore.ts
+var LEGACY_CHAT_KEY = "madhyamik-focus-routine-chat-v1";
+var SESSIONS_KEY = "studyorbit-chats-v1";
+var MEMORY_KEY = "studyorbit-chat-memory-v1";
+var MAX_SESSIONS = 30;
+var read = (key) => {
+	try {
+		return JSON.parse(localStorage.getItem(key) || "null");
+	} catch {
+		return null;
+	}
+};
+var write = (key, value) => {
+	try {
+		localStorage.setItem(key, JSON.stringify(value));
+		return true;
+	} catch {
+		return false;
+	}
+};
+var isMessage = (m) => Boolean(m) && typeof m.id === "string" && typeof m.text === "string" && (m.role === "user" || m.role === "assistant");
+var newSessionId = () => `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+var sessionTitle = (messages) => messages.find((m) => m.role === "user")?.text.replace(/\s+/g, " ").slice(0, 60) || "New chat";
+function loadSessions() {
+	const raw = read(SESSIONS_KEY);
+	if (Array.isArray(raw)) {
+		const parsed = [];
+		for (const s of raw) {
+			if (!s || typeof s !== "object" || typeof s.id !== "string" || !Array.isArray(s.messages)) continue;
+			const cleanMsgs = s.messages.filter(isMessage).map((m) => ({
+				...m,
+				createdAt: typeof m.createdAt === "number" && Number.isFinite(m.createdAt) && m.createdAt > 0 ? m.createdAt : Date.now()
+			}));
+			if (cleanMsgs.length === 0) continue;
+			const updatedAt = typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt) && s.updatedAt > 0 ? s.updatedAt : cleanMsgs[cleanMsgs.length - 1].createdAt;
+			const title = typeof s.title === "string" && s.title.trim() ? s.title.trim() : sessionTitle(cleanMsgs);
+			const topic = typeof s.topic === "string" && s.topic.trim() ? s.topic.trim() : void 0;
+			parsed.push({
+				id: s.id,
+				title,
+				...topic ? { topic } : {},
+				updatedAt,
+				messages: cleanMsgs
+			});
+		}
+		return parsed.sort((a, b) => b.updatedAt - a.updatedAt);
+	}
+	const legacy = read(LEGACY_CHAT_KEY);
+	const messages = Array.isArray(legacy) ? legacy.filter(isMessage) : [];
+	if (messages.length === 0) return [];
+	const normalizedMessages = messages.map((m) => ({
+		...m,
+		createdAt: typeof m.createdAt === "number" && Number.isFinite(m.createdAt) && m.createdAt > 0 ? m.createdAt : Date.now()
+	}));
+	return [{
+		id: newSessionId(),
+		title: sessionTitle(normalizedMessages),
+		updatedAt: normalizedMessages[normalizedMessages.length - 1].createdAt,
+		messages: normalizedMessages
+	}];
+}
+function saveSessions(sessions) {
+	let keep = sessions.filter((s) => s.messages.length > 0).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_SESSIONS).map((s) => ({
+		...s,
+		messages: s.messages.slice(-60)
+	}));
+	while (!write(SESSIONS_KEY, keep) && keep.length > 1) keep = keep.slice(0, -1);
+	try {
+		if (localStorage.getItem(SESSIONS_KEY) !== null) localStorage.removeItem(LEGACY_CHAT_KEY);
+	} catch {}
+}
+function loadMemory() {
+	const raw = read(MEMORY_KEY);
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	return Object.fromEntries(Object.entries(raw).filter((e) => typeof e[1] === "string"));
+}
+var saveMemory = (memory) => {
+	write(MEMORY_KEY, memory);
+};
+var BLOCKED_KEYS = /* @__PURE__ */ new Set([
+	"__proto__",
+	"constructor",
+	"prototype"
+]);
+var isBlockedKey = (key) => BLOCKED_KEYS.has(key) || key in Object.prototype;
+function applyMemoryUpdate(memory, update) {
+	const next = { ...memory };
+	if (update.set && typeof update.set === "object" && !Array.isArray(update.set)) for (const [rawKey, rawValue] of Object.entries(update.set)) {
+		const key = rawKey.trim().slice(0, 40);
+		if (!key || isBlockedKey(key) || typeof rawValue !== "string") continue;
+		const value = rawValue.trim().slice(0, 200);
+		if (!value) continue;
+		next[key] = value;
+	}
+	for (const rawKey of Array.isArray(update.remove) ? update.remove : []) {
+		const key = typeof rawKey === "string" ? rawKey.trim() : "";
+		if (key && !isBlockedKey(key)) delete next[key];
+	}
+	return Object.fromEntries(Object.entries(next).slice(-30));
+}
+function clearChatData() {
+	try {
+		[
+			LEGACY_CHAT_KEY,
+			SESSIONS_KEY,
+			MEMORY_KEY
+		].forEach((k) => localStorage.removeItem(k));
+	} catch {}
+}
+var SMALL_IMAGE_BYTES = 614400;
+var MAX_IMAGE_EDGE = 1800;
+/** Re-encodes large photos so they fit, keeping text in them readable. */
+async function shrinkImage(file, mimeType) {
+	const original = {
+		blob: file,
+		mimeType
+	};
+	if (file.size <= SMALL_IMAGE_BYTES || mimeType === "image/gif") return original;
+	const url = URL.createObjectURL(file);
+	try {
+		const img = new Image();
+		img.src = url;
+		await img.decode();
+		const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
+		const canvas = document.createElement("canvas");
+		canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+		canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+		const ctx = canvas.getContext("2d");
+		if (!ctx) return original;
+		ctx.fillStyle = "#fff";
+		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+		const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", .82));
+		return blob && blob.size < file.size ? {
+			blob,
+			mimeType: "image/jpeg"
+		} : original;
+	} catch {
+		return original;
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+}
 // node_modules/react/cjs/react-jsx-runtime.production.js
 /**
 * @license React
@@ -14236,10 +14400,7 @@ var require_react_jsx_runtime_production = /* @__PURE__ */ __commonJSMin(((expor
 var import_jsx_runtime = (/* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = require_react_jsx_runtime_production();
 })))();
-var CHAT_STORAGE_KEY = "madhyamik-focus-routine-chat-v1";
 var MAX_ATTACHMENTS = 5;
-var MAX_BINARY_BYTES = 8388608;
-var MAX_AUDIO_BYTES = 0xa00000;
 var STARTER_PROMPTS = [
 	{
 		label: "Board or final exam",
@@ -14306,19 +14467,35 @@ var renderFormattedText = (text) => {
 		}, `p-${i}`);
 	});
 };
-var loadStoredMessages = () => {
-	try {
-		const raw = localStorage.getItem(CHAT_STORAGE_KEY);
-		if (!raw) return [];
-		const parsed = JSON.parse(raw);
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((m) => Boolean(m) && typeof m === "object" && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && typeof m.id === "string").slice(-30);
-	} catch {
-		return [];
-	}
+var planNote = (m) => {
+	const days = m.routineProposal?.days || m.examPlanProposal?.days || [];
+	if (days.length === 0) return void 0;
+	const slots = days[0].slots.map((s) => `${s.start} ${s.title}`).join("; ");
+	return `${days.map((d) => d.label).join(", ")}. ${days[0].label}: ${slots}`.slice(0, 2e3);
 };
-var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, examContext, onApplyRoutineDays, onApplyExamPlan, onResetRoutine, onNotify }) => {
-	const [messages, setMessages] = (0, import_react.useState)(() => loadStoredMessages());
+var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sessions, setSessions, activeId, setActiveId, memory, setMemory, examContext, onApplyRoutineDays, onApplyExamPlan, onResetRoutine, onNotify }) => {
+	const [sendingId, setSendingId] = (0, import_react.useState)("");
+	const messages = sessions.find((s) => s.id === activeId)?.messages || [];
+	const updateChat = (id, change, create = false) => {
+		setSessions((prev) => {
+			const current = prev.find((s) => s.id === id);
+			if (!current && !create) return prev;
+			const next = change(current?.messages || []);
+			return [{
+				id,
+				title: sessionTitle(next),
+				topic: current?.topic,
+				updatedAt: Date.now(),
+				messages: next
+			}, ...prev.filter((s) => s.id !== id)];
+		});
+	};
+	const setMessages = (change) => {
+		setSessions((prev) => prev.map((s) => s.id === activeId ? {
+			...s,
+			messages: change(s.messages)
+		} : s));
+	};
 	const [input, setInput] = (0, import_react.useState)("");
 	const [attachments, setAttachments] = (0, import_react.useState)([]);
 	const [model, setModel] = (0, import_react.useState)("gemini-helium");
@@ -14337,16 +14514,19 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 	const audioChunksRef = (0, import_react.useRef)([]);
 	const streamRef = (0, import_react.useRef)(null);
 	(0, import_react.useEffect)(() => {
-		try {
-			localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-30)));
-		} catch {}
-	}, [messages]);
+		setAttachments([]);
+		setStatusError("");
+	}, [activeId]);
 	(0, import_react.useEffect)(() => {
 		threadEndRef.current?.scrollIntoView({
 			behavior: "smooth",
 			block: "end"
 		});
-	}, [messages, sending]);
+	}, [
+		activeId,
+		messages.length,
+		sending
+	]);
 	(0, import_react.useEffect)(() => {
 		const el = textareaRef.current;
 		if (!el) return;
@@ -14379,8 +14559,8 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 		};
 	}, []);
 	const transcribeBlob = async (blob, label) => {
-		if (blob.size > MAX_AUDIO_BYTES) {
-			setStatusError("Audio file is too large. Please keep recordings under 10 MB.");
+		if (blob.size > 3145728) {
+			setStatusError("Audio file is too large. Please keep audio under 3 MB.");
 			return;
 		}
 		setTranscribing(true);
@@ -14431,6 +14611,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 		const files = Array.from(fileList);
 		event.target.value = "";
 		let queuedCount = attachments.length;
+		let queuedBytes = attachments.reduce((sum, a) => sum + (a.kind === "text" ? 0 : a.sizeBytes), 0);
 		for (const file of files) {
 			const lowerName = file.name.toLowerCase();
 			const mime = (file.type || "").toLowerCase();
@@ -14445,30 +14626,33 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 			const inferredImageMime = mime.startsWith("image/") ? mime : lowerName.endsWith(".png") ? "image/png" : lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") ? "image/jpeg" : lowerName.endsWith(".webp") ? "image/webp" : lowerName.endsWith(".gif") ? "image/gif" : "";
 			try {
 				if (inferredImageMime) {
-					if (file.size > MAX_BINARY_BYTES) {
-						setStatusError(`"${file.name}" exceeds the 8 MB image limit.`);
+					const image = await shrinkImage(file, inferredImageMime);
+					if (queuedBytes + image.blob.size > 2831155.2) {
+						setStatusError(`"${file.name}" is too big. Images and PDFs can total 2.7 MB per message.`);
 						continue;
 					}
-					const dataBase64 = await readFileAsBase64(file);
+					const dataBase64 = await readFileAsBase64(image.blob);
 					queuedCount += 1;
+					queuedBytes += image.blob.size;
 					setAttachments((prev) => {
 						if (prev.length >= MAX_ATTACHMENTS) return prev;
 						return [...prev, {
 							id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
 							name: file.name,
-							mimeType: inferredImageMime,
+							mimeType: image.mimeType,
 							kind: "image",
 							dataBase64,
-							sizeBytes: file.size
+							sizeBytes: image.blob.size
 						}];
 					});
 				} else if (mime === "application/pdf" || lowerName.endsWith(".pdf")) {
-					if (file.size > MAX_BINARY_BYTES) {
-						setStatusError(`"${file.name}" exceeds the 8 MB PDF limit.`);
+					if (queuedBytes + file.size > 2831155.2) {
+						setStatusError(`"${file.name}" is too big. Images and PDFs can total 2.7 MB per message.`);
 						continue;
 					}
 					const dataBase64 = await readFileAsBase64(file);
 					queuedCount += 1;
+					queuedBytes += file.size;
 					setAttachments((prev) => {
 						if (prev.length >= MAX_ATTACHMENTS) return prev;
 						return [...prev, {
@@ -14506,7 +14690,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 			setRecording(false);
 			return;
 		}
-		if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+		if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
 			setStatusError("Microphone recording is not supported on this device. You can upload an audio file instead.");
 			return;
 		}
@@ -14514,11 +14698,29 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 			streamRef.current = stream;
-			const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
-			const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+			const mimeType = typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
+			const options = {
+				audioBitsPerSecond: 32e3,
+				...mimeType ? { mimeType } : {}
+			};
+			let recorder;
+			try {
+				recorder = new MediaRecorder(stream, options);
+			} catch {
+				recorder = new MediaRecorder(stream);
+			}
 			audioChunksRef.current = [];
+			let recordedBytes = 0;
 			recorder.ondataavailable = (ev) => {
-				if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+				if (ev.data && ev.data.size > 0) {
+					audioChunksRef.current.push(ev.data);
+					recordedBytes += ev.data.size;
+					if (recordedBytes > 3145728 * .95 && recorder.state === "recording") {
+						recorder.stop();
+						setRecording(false);
+						onNotify("Recording limit reached. Transcribing what you said.");
+					}
+				}
 			};
 			recorder.onstop = () => {
 				const type = recorder.mimeType || "audio/webm";
@@ -14528,7 +14730,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 				if (blob.size > 0) transcribeBlob(blob, "voice note");
 			};
 			mediaRecorderRef.current = recorder;
-			recorder.start();
+			recorder.start(1e3);
 			setRecording(true);
 		} catch (err) {
 			streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -14548,14 +14750,16 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 		const currentAttachments = attachments;
 		const attachmentNames = currentAttachments.map((a) => a.name);
 		const userMessage = {
-			id: `u-${Date.now()}`,
+			id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 			role: "user",
 			text: trimmed || "Please create a balanced study routine from the attached file(s).",
 			attachmentNames: attachmentNames.length > 0 ? attachmentNames : void 0,
 			createdAt: Date.now()
 		};
 		const nextHistory = [...messages.filter((m) => !m.isError), userMessage];
-		setMessages((prev) => [...prev, userMessage]);
+		const chatId = activeId;
+		updateChat(chatId, (prev) => [...prev, userMessage], true);
+		setSendingId(chatId);
 		setInput("");
 		setAttachments([]);
 		setStatusError("");
@@ -14573,11 +14777,16 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 						researchMode: model === "gemini-helium" ? researchMode : "off",
 						todayISO,
 						currentRoutine: currentWeeklySystem,
+						customDayKeys,
+						memory,
+						topic: sessions.find((s) => s.id === chatId)?.topic,
+						recentTopics: sessions.filter((s) => s.id !== chatId && s.topic).slice(0, 5).map((s) => s.topic),
 						examContext,
-						messages: nextHistory.map((m) => ({
+						messages: nextHistory.slice(-24).map((m) => ({
 							role: m.role,
 							text: m.text,
-							attachmentNames: m.attachmentNames
+							attachmentNames: m.attachmentNames,
+							planNote: planNote(m)
 						})),
 						attachments: currentAttachments.map((a) => ({
 							name: a.name,
@@ -14601,7 +14810,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 				throw new Error(`Unable to generate a routine response (HTTP ${response.status}).`);
 			}
 			const assistantMessage = {
-				id: `a-${Date.now()}`,
+				id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 				role: "assistant",
 				text: typeof payload.reply === "string" ? payload.reply : "Here is your study plan update.",
 				routineProposal: payload.routineProposal || null,
@@ -14614,11 +14823,22 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 				appliedDays: [],
 				createdAt: Date.now()
 			};
-			setMessages((prev) => [...prev, assistantMessage]);
+			if (payload.memoryUpdate && typeof payload.memoryUpdate === "object" && !Array.isArray(payload.memoryUpdate)) {
+				const setObj = payload.memoryUpdate.set && typeof payload.memoryUpdate.set === "object" && !Array.isArray(payload.memoryUpdate.set) ? payload.memoryUpdate.set : null;
+				const hasValidSet = Boolean(setObj && Object.values(setObj).some((v) => typeof v === "string" && v.trim().length > 0));
+				setMemory((prev) => applyMemoryUpdate(prev, payload.memoryUpdate));
+				if (hasValidSet) onNotify("Saved to memory");
+			}
+			updateChat(chatId, (prev) => [...prev, assistantMessage]);
+			const nextTopic = typeof payload.topic === "string" ? payload.topic.trim() : "";
+			if (nextTopic) setSessions((prev) => prev.map((s) => s.id === chatId ? {
+				...s,
+				topic: nextTopic
+			} : s));
 		} catch (err) {
 			const msg = err instanceof DOMException && err.name === "AbortError" ? "The AI request timed out. Please try again or switch to Fast mode." : err instanceof Error ? err.message : "Something went wrong.";
-			setMessages((prev) => [...prev, {
-				id: `e-${Date.now()}`,
+			updateChat(chatId, (prev) => [...prev, {
+				id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 				role: "assistant",
 				text: msg,
 				isError: true,
@@ -14626,6 +14846,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 			}]);
 		} finally {
 			setSending(false);
+			setSendingId("");
 		}
 	};
 	const handleApplyProposal = (messageId, days) => {
@@ -14646,14 +14867,10 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 			examPlanApplied: true
 		} : m));
 	};
-	const handleClearChat = () => {
-		setMessages([]);
+	const handleNewChat = () => {
+		setActiveId(newSessionId());
 		setAttachments([]);
 		setStatusError("");
-		try {
-			localStorage.removeItem(CHAT_STORAGE_KEY);
-		} catch {}
-		onNotify("Routine chat cleared");
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "routine-chat-shell",
@@ -14852,10 +15069,10 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 								")"
 							]
 						})]
-					}), messages.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						className: "routine-chat-top-btn",
-						onClick: handleClearChat,
+						onClick: handleNewChat,
 						title: "Start new chat",
 						"aria-label": "Start new chat",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SquarePen, { size: 15 }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -15400,7 +15617,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 								]
 							})]
 						}, msg.id)),
-						sending && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						sending && sendingId === activeId && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "routine-chat-msg assistant",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "routine-chat-avatar",
@@ -15451,7 +15668,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, exam
 									children: attachments.map((att) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "routine-chat-att-chip",
 										children: [
-											att.kind === "image" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileText, { size: 12 }),
+											att.kind === "image" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileText, { size: 12 }),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "routine-chat-att-name",
 												children: att.name
@@ -15569,6 +15786,7 @@ var ExamPlanModal = ({ open, todayISO, currentExamName, currentExamStartDate, cu
 		papers,
 		startDate
 	]);
+	const hasValidDate = isValidISODate$1(startDate);
 	const daysRemaining = (0, import_react.useMemo)(() => {
 		const target = previewPapers[0]?.date || startDate;
 		if (!isValidISODate$1(target)) return 0;
@@ -15578,7 +15796,7 @@ var ExamPlanModal = ({ open, todayISO, currentExamName, currentExamStartDate, cu
 		startDate,
 		todayISO
 	]);
-	const intensityLabel = daysRemaining <= 14 ? "Exam Sprint" : daysRemaining <= 45 ? "Board Simulation" : daysRemaining <= 90 ? "Focused Consolidation" : "Full Foundation";
+	const intensityLabel = !hasValidDate ? "Pick an exam date" : daysRemaining <= 14 ? "Exam Sprint" : daysRemaining <= 45 ? "Board Simulation" : daysRemaining <= 90 ? "Focused Consolidation" : "Full Foundation";
 	if (!open) return null;
 	const handleStartDateChange = (nextDate) => {
 		setStartDate(nextDate);
@@ -15705,20 +15923,23 @@ var ExamPlanModal = ({ open, todayISO, currentExamName, currentExamStartDate, cu
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "exam-plan-summary-strip",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "exam-plan-summary-num",
-							children: daysRemaining
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "exam-plan-summary-label",
-							children: "days left"
-						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "exam-plan-summary-count",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "exam-plan-summary-num",
+								children: hasValidDate ? daysRemaining : "—"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "exam-plan-summary-label",
+								children: hasValidDate ? "days left" : "no date"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "exam-plan-summary-info",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "exam-plan-summary-mode",
-								children: [intensityLabel, " Plan"]
+								children: hasValidDate ? `${intensityLabel} Plan` : intensityLabel
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "exam-plan-summary-sub",
-								children: isValidISODate$1(startDate) ? `${previewPapers.length} papers starting ${formatExamLongDate(previewPapers[0]?.date || startDate)}` : "Choose a date to preview your schedule"
+								children: hasValidDate ? `${previewPapers.length} papers starting ${formatExamLongDate(previewPapers[0]?.date || startDate)}` : "Choose a date to preview your schedule"
 							})]
 						})]
 					}),
@@ -15788,11 +16009,7 @@ var ExamPlanModal = ({ open, todayISO, currentExamName, currentExamStartDate, cu
 								type: "checkbox",
 								checked: updateWeeklyRoutine,
 								onChange: (e) => setUpdateWeeklyRoutine(e.target.checked)
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-								"Generate personalized weekly study routine matched to ",
-								daysRemaining,
-								" days remaining"
-							] })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: hasValidDate ? `Generate personalized weekly study routine matched to ${daysRemaining} days remaining` : "Generate personalized weekly study routine matched to your exam date" })]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "exam-plan-check-row",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
@@ -16225,6 +16442,7 @@ var sanitizeCustomWeeklySystem = (raw) => {
 		const meta = VALID_DAY_META[key];
 		if (!meta || !isPlainObject(rawPlan) || !Array.isArray(rawPlan.slots)) continue;
 		const slots = [];
+		const usedIds = /* @__PURE__ */ new Set();
 		for (let i = 0; i < rawPlan.slots.length && slots.length < 30; i++) {
 			const s = rawPlan.slots[i];
 			if (!isPlainObject(s)) continue;
@@ -16235,7 +16453,11 @@ var sanitizeCustomWeeklySystem = (raw) => {
 			const slotMeta = typeof s.meta === "string" && s.meta.trim() ? s.meta.trim().slice(0, 100) : "Scheduled";
 			const rawCat = typeof s.category === "string" ? s.category.trim().toLowerCase() : "";
 			const category = VALID_SLOT_CATEGORIES.has(rawCat) ? rawCat : "study";
-			const id = typeof s.id === "string" && s.id.trim() ? s.id.trim().slice(0, 48) : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
+			const baseId = typeof s.id === "string" && s.id.trim() ? s.id.trim().slice(0, 48) : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
+			let id = baseId;
+			let suffix = 2;
+			while (usedIds.has(id)) id = `${baseId.slice(0, 42)}-${suffix++}`;
+			usedIds.add(id);
 			slots.push({
 				id,
 				start,
@@ -16533,6 +16755,7 @@ var loadTimerStateFromIndexedDB = async () => {
 	return isPlainObject(raw) ? raw : null;
 };
 var clearAllPersistedData = async () => {
+	clearChatData();
 	try {
 		localStorage.setItem(CLEARED_FLAG_KEY, "1");
 		localStorage.removeItem(STORAGE_KEY);
@@ -17365,6 +17588,7 @@ function App() {
 	}, [nativeAndroid]);
 	(0, import_react.useEffect)(() => {
 		if (nativeAndroid) {
+			if (wasDataExplicitlyCleared() && !hasMeaningfulAppData(state)) return;
 			scheduleNativeDailyReminder({
 				time: state.reminderTime || "19:00",
 				enabled: true
@@ -17454,7 +17678,7 @@ function App() {
 		e.preventDefault();
 		const trimmed = taskTitle.trim();
 		if (!trimmed) return;
-		const cleanTime = /^\d{2}:\d{2}$/.test(taskTime) ? taskTime : void 0;
+		const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(taskTime) ? taskTime : void 0;
 		if (editingTaskId !== null) {
 			setState((prev) => ({
 				...prev,
@@ -17476,7 +17700,7 @@ function App() {
 		setState((prev) => ({
 			...prev,
 			tasks: [...prev.tasks, {
-				id: Date.now(),
+				id: Math.max(Date.now(), ...prev.tasks.map((t) => t.id), 0) + 1,
 				date: taskDate,
 				...cleanTime ? { time: cleanTime } : {},
 				subject: taskSubject,
@@ -17544,6 +17768,41 @@ function App() {
 				}
 			};
 		});
+	};
+	const [chatResetKey, setChatResetKey] = (0, import_react.useState)(0);
+	const [sessions, setSessions] = (0, import_react.useState)(() => loadSessions());
+	const [activeId, setActiveId] = (0, import_react.useState)(() => sessions[0]?.id || newSessionId());
+	const [memory, setMemory] = (0, import_react.useState)(() => loadMemory());
+	const [memoryNote, setMemoryNote] = (0, import_react.useState)("");
+	const [confirmDeleteChatId, setConfirmDeleteChatId] = (0, import_react.useState)(null);
+	(0, import_react.useEffect)(() => {
+		saveSessions(sessions);
+	}, [sessions]);
+	(0, import_react.useEffect)(() => {
+		saveMemory(memory);
+	}, [memory]);
+	const memoryLabel = (key) => {
+		const text = key.replace(/_/g, " ");
+		return text.charAt(0).toUpperCase() + text.slice(1);
+	};
+	const addMemoryNote = () => {
+		const value = memoryNote.trim();
+		if (!value) return;
+		const key = `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+		setMemory((prev) => applyMemoryUpdate(prev, { set: { [key]: value } }));
+		setMemoryNote("");
+		showToast("Saved to memory");
+	};
+	const openHistoryChat = (id) => {
+		setActiveId(id);
+		setConfirmDeleteChatId(null);
+		navigate("chat");
+	};
+	const handleConfirmDeleteHistoryChat = (id) => {
+		setSessions((prev) => prev.filter((s) => s.id !== id));
+		setConfirmDeleteChatId(null);
+		if (id === activeId) setActiveId(newSessionId());
+		showToast("Chat deleted");
 	};
 	const applyRoutineDays = (0, import_react.useCallback)((days) => {
 		if (days.length === 0) return;
@@ -18190,7 +18449,15 @@ function App() {
 	const rawDaysToFirstExam = effectiveExamStartDate ? dayDiff(effectiveExamStartDate) : null;
 	const daysToFirstExam = rawDaysToFirstExam !== null ? Math.max(0, rawDaysToFirstExam) : null;
 	const applyPersonalizedExamPlan = (0, import_react.useCallback)((plan, options) => {
+		const existingKeysBefore = new Set(stateRef.current.tasks.map((t) => `${t.date}|${t.title.toLowerCase().trim()}`));
 		let addedCount = 0;
+		if (options.addMilestoneTasks && plan.milestoneTasks.length > 0) for (const task of plan.milestoneTasks) {
+			const key = `${task.date}|${task.title.toLowerCase().trim()}`;
+			if (!existingKeysBefore.has(key)) {
+				existingKeysBefore.add(key);
+				addedCount += 1;
+			}
+		}
 		setState((prev) => {
 			const nextTasks = [...prev.tasks];
 			if (options.addMilestoneTasks && plan.milestoneTasks.length > 0) {
@@ -18200,7 +18467,6 @@ function App() {
 					if (!existingKeys.has(key)) {
 						existingKeys.add(key);
 						nextTasks.push(task);
-						addedCount += 1;
 					}
 				}
 			}
@@ -18217,7 +18483,15 @@ function App() {
 		showToast(addedCount > 0 ? `Study plan updated · ${addedCount} milestone tasks added` : `Study plan updated for ${formatExamLongDate(plan.examStartDate)}`);
 	}, [showToast]);
 	const applyAiExamPlan = (0, import_react.useCallback)((proposal) => {
+		const existingKeysBefore = new Set(stateRef.current.tasks.map((t) => `${t.date}|${t.title.toLowerCase().trim()}`));
 		let addedCount = 0;
+		if (proposal.milestoneTasks.length > 0) for (const t of proposal.milestoneTasks) {
+			const key = `${t.date}|${t.title.toLowerCase().trim()}`;
+			if (!existingKeysBefore.has(key)) {
+				existingKeysBefore.add(key);
+				addedCount += 1;
+			}
+		}
 		const baseId = Date.now();
 		const isLocal = proposal.examType === "local";
 		setState((prev) => {
@@ -18237,7 +18511,6 @@ function App() {
 							duration: t.duration,
 							done: false
 						});
-						addedCount += 1;
 					}
 				});
 			}
@@ -18437,7 +18710,16 @@ function App() {
 		}
 	};
 	const clearAllData = () => {
-		hydrationDoneRef.current = true;
+		hydrationDoneRef.current = false;
+		timerModifiedRef.current = true;
+		stopTimerAlarm();
+		endAtRef.current = null;
+		completedRef.current = false;
+		setTimerRunning(false);
+		setTimerActive(false);
+		setRemainingSec(durationSec);
+		setCompletedSessionInfo(null);
+		setReminderInput("19:00");
 		const empty = createEmptyAppState();
 		clearAllPersistedData();
 		if (nativeAndroid) {
@@ -18456,6 +18738,12 @@ function App() {
 			});
 		}
 		setState(empty);
+		setSessions([]);
+		setActiveId(newSessionId());
+		setMemory({});
+		setMemoryNote("");
+		setConfirmDeleteChatId(null);
+		setChatResetKey((n) => n + 1);
 		setConfirmClearOpen(false);
 		showToast("Local data cleared");
 	};
@@ -18503,6 +18791,11 @@ function App() {
 			id: "updates",
 			label: "Tips",
 			Icon: Lightbulb
+		},
+		{
+			id: "history",
+			label: "History",
+			Icon: History
 		},
 		{
 			id: "settings",
@@ -19555,6 +19848,12 @@ function App() {
 							todayISO: today,
 							currentWeeklySystem: effectiveWeeklySystem,
 							customDayKeys: customRoutineDayKeys,
+							sessions,
+							setSessions,
+							activeId,
+							setActiveId,
+							memory,
+							setMemory,
 							examContext: {
 								examName: effectiveExamName,
 								examStartDate: effectiveExamStartDate,
@@ -19566,7 +19865,98 @@ function App() {
 							onApplyExamPlan: applyAiExamPlan,
 							onResetRoutine: resetRoutineToDefault,
 							onNotify: showToast
-						})
+						}, chatResetKey)
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+						className: `page page-narrow ${activePage === "history" ? "active" : ""}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+							className: "page-head",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { children: "Chat history" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Saved conversations on this device." })] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								className: "btn primary",
+								onClick: () => {
+									setActiveId(newSessionId());
+									setConfirmDeleteChatId(null);
+									navigate("chat");
+								},
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, {
+									size: 16,
+									"aria-hidden": "true"
+								}), "New chat"]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "block",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "block-head",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Conversations" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "row-meta",
+									children: [
+										sessions.length,
+										" ",
+										sessions.length === 1 ? "chat" : "chats"
+									]
+								})]
+							}), sessions.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "empty",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No saved chats yet. Start a conversation in Chat to keep it here." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: "btn",
+									onClick: () => {
+										setActiveId(newSessionId());
+										navigate("chat");
+									},
+									children: "Open Chat"
+								})]
+							}) : sessions.map((s) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: `row history-row ${s.id === activeId ? "active" : ""}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									className: "history-open",
+									onClick: () => openHistoryChat(s.id),
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "row-title history-title",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "history-title-text",
+											children: s.topic || s.title
+										}), s.id === activeId && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "tag accent",
+											children: "Current"
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "row-meta",
+										children: [
+											new Date(s.updatedAt).toLocaleDateString(),
+											" · ",
+											s.messages.length,
+											" ",
+											s.messages.length === 1 ? "message" : "messages"
+										]
+									})]
+								}), confirmDeleteChatId === s.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "routine-chat-panel-confirm",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "btn small",
+										onClick: () => setConfirmDeleteChatId(null),
+										children: "Cancel"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "btn small routine-chat-danger-btn",
+										onClick: () => handleConfirmDeleteHistoryChat(s.id),
+										children: "Delete"
+									})]
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: "icon-btn danger",
+									onClick: () => setConfirmDeleteChatId(s.id),
+									"aria-label": `Delete chat: ${s.topic || s.title}`,
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, {
+										size: 16,
+										"aria-hidden": "true"
+									})
+								})]
+							}, s.id))]
+						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 						className: `page page-narrow ${activePage === "settings" ? "active" : ""}`,
@@ -19741,6 +20131,61 @@ function App() {
 										children: "Install app"
 									})]
 								})
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "block",
+								id: "settings-memory",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "block-head",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "AI memory" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Preferences saved from your chats. The assistant follows these." })] })
+									}),
+									Object.keys(memory).length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "fine memory-empty",
+										children: "No saved preferences yet. Tell Chat your wake-up time, sleep target, or schedule, or add one below."
+									}) : Object.entries(memory).map(([key, value]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "setting memory-setting",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "memory-field",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "row-meta",
+												children: key.startsWith("note_") ? "Note" : memoryLabel(key)
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												value,
+												maxLength: 200,
+												onChange: (e) => setMemory((prev) => ({
+													...prev,
+													[key]: e.target.value
+												}))
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "icon-btn danger",
+											onClick: () => setMemory((prev) => applyMemoryUpdate(prev, { remove: [key] })),
+											"aria-label": `Forget ${memoryLabel(key)}`,
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, {
+												size: 16,
+												"aria-hidden": "true"
+											})
+										})]
+									}, key)),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "memory-add-row",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											value: memoryNote,
+											maxLength: 200,
+											placeholder: "e.g. Wake at 4 AM, total sleep 7 hours",
+											"aria-label": "Add a preference",
+											onChange: (e) => setMemoryNote(e.target.value),
+											onKeyDown: (e) => e.key === "Enter" && addMemoryNote()
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "btn",
+											onClick: addMemoryNote,
+											children: "Add"
+										})]
+									})
+								]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "block",

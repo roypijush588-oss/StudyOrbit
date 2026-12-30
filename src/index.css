@@ -236,15 +236,18 @@ label.row { cursor: pointer; }
 .confirm-card { max-width: 560px; }
 .exam-plan-modal-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .card-title { font: 620 18px/1.3 var(--display); display: flex; align-items: center; gap: 8px; }
+.card-title svg { flex-shrink: 0; }
 .card-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
 .exam-plan-close-btn, .exam-plan-icon-btn { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 8px; color: var(--muted); }
 .exam-plan-form { display: flex; flex-direction: column; gap: 14px; }
 .exam-plan-summary-strip { display: flex; gap: 18px; align-items: center; background: var(--blue-wash); border-radius: var(--radius); padding: 12px 16px; }
+.exam-plan-summary-count { flex-shrink: 0; text-align: center; min-width: 52px; }
 .exam-plan-summary-num { font: 700 32px/1 var(--display); color: var(--blue); }
 .exam-plan-summary-label, .exam-plan-summary-sub { font-size: 12.5px; color: var(--muted); }
+.exam-plan-summary-label { white-space: nowrap; }
 .exam-plan-summary-mode, .exam-plan-section-label { font-weight: 600; }
-.exam-plan-papers-header { display: flex; justify-content: space-between; gap: 10px; }
-.text-link { color: var(--blue); font-weight: 600; font-size: 13.5px; }
+.exam-plan-papers-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.text-link { color: var(--blue); font-weight: 600; font-size: 13.5px; white-space: nowrap; }
 .exam-plan-papers-preview { display: flex; flex-wrap: wrap; gap: 6px; }
 .exam-plan-preview-chip { display: flex; gap: 8px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: 8px; font-size: 13px; }
 .exam-plan-preview-date { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -282,13 +285,19 @@ label.row { cursor: pointer; }
 .routine-chat-popover-desc { font-size: 12.5px; color: var(--muted); }
 .routine-chat-popover-check { color: var(--blue); }
 .routine-chat-popover-divider { height: 1px; background: var(--rule); margin: 4px 0; }
-.routine-chat-panel { max-height: 45dvh; overflow-y: auto; padding: 8px 16px; border-bottom: 1px solid var(--rule); background: var(--sheet); }
-.routine-chat-panel-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
-.routine-chat-panel-row.active { background: var(--blue-wash); border-radius: 8px; }
-.routine-chat-panel-open { flex: 1; min-width: 0; text-align: left; padding: 4px 8px; }
-.routine-chat-panel-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
-.routine-chat-panel-meta, .routine-chat-panel-empty { display: block; font-size: 12.5px; color: var(--muted); }
-.routine-chat-panel-input { flex: 1; width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; font-size: 14px; background: var(--sheet); }
+.history-row { padding: 10px 8px; border-radius: 8px; }
+.history-row.active { background: var(--blue-wash); }
+.history-open { flex: 1; min-width: 0; text-align: left; }
+.history-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.history-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory-empty { margin-bottom: 12px; }
+.memory-setting { align-items: flex-end; gap: 10px; }
+.memory-setting .icon-btn { margin-bottom: 3px; }
+.memory-field { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.memory-add-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.memory-add-row input { flex: 1; min-width: 0; }
+.routine-chat-panel-confirm { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.routine-chat-danger-btn { background: var(--margin); border-color: var(--margin); color: #fff; }
 .routine-chat-thread { flex: 1; overflow-y: auto; padding: 20px 16px; }
 .routine-chat-stream, .routine-chat-dock-inner { max-width: 720px; margin: 0 auto; }
 .routine-chat-empty { padding-top: clamp(8px, 8vh, 80px); }

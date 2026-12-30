@@ -73,14 +73,16 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
     return isValidISODate(startDate) ? generateExamSchedule(startDate) : [];
   }, [useCustomPapers, papers, startDate]);
 
+  const hasValidDate = isValidISODate(startDate);
   const daysRemaining = useMemo(() => {
     const target = previewPapers[0]?.date || startDate;
     if (!isValidISODate(target)) return 0;
     return Math.max(0, daysBetweenISO(todayISO, target));
   }, [previewPapers, startDate, todayISO]);
 
-  const intensityLabel =
-    daysRemaining <= 14
+  const intensityLabel = !hasValidDate
+    ? 'Pick an exam date'
+    : daysRemaining <= 14
       ? 'Exam Sprint'
       : daysRemaining <= 45
         ? 'Board Simulation'
@@ -222,14 +224,16 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
           </div>
 
           <div className="exam-plan-summary-strip">
-            <div>
-              <div className="exam-plan-summary-num">{daysRemaining}</div>
-              <div className="exam-plan-summary-label">days left</div>
+            <div className="exam-plan-summary-count">
+              <div className="exam-plan-summary-num">{hasValidDate ? daysRemaining : '—'}</div>
+              <div className="exam-plan-summary-label">{hasValidDate ? 'days left' : 'no date'}</div>
             </div>
             <div className="exam-plan-summary-info">
-              <div className="exam-plan-summary-mode">{intensityLabel} Plan</div>
+              <div className="exam-plan-summary-mode">
+                {hasValidDate ? `${intensityLabel} Plan` : intensityLabel}
+              </div>
               <div className="exam-plan-summary-sub">
-                {isValidISODate(startDate)
+                {hasValidDate
                   ? `${previewPapers.length} papers starting ${formatExamLongDate(previewPapers[0]?.date || startDate)}`
                   : 'Choose a date to preview your schedule'}
               </div>
@@ -302,7 +306,9 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
                 onChange={(e) => setUpdateWeeklyRoutine(e.target.checked)}
               />
               <span>
-                Generate personalized weekly study routine matched to {daysRemaining} days remaining
+                {hasValidDate
+                  ? `Generate personalized weekly study routine matched to ${daysRemaining} days remaining`
+                  : 'Generate personalized weekly study routine matched to your exam date'}
               </span>
             </label>
             <label className="exam-plan-check-row">
