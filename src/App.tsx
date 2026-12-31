@@ -118,6 +118,15 @@ import {
   sanitizeAlarmSoundId,
   stopWebAlarmPreview,
 } from './utils/alarmSounds';
+import { useFirebaseAuth } from './components/FirebaseProvider';
+import { formatCloudErrorMessage } from './firebase';
+import {
+  computeSyncFingerprint,
+  ensureOwnerDocs,
+  pullCloudState,
+  pushCloudState,
+  type CloudPullResult,
+} from './utils/cloudSync';
 
 type PageId =
   | 'overview'
@@ -1148,6 +1157,143 @@ export default function App() {
   useEffect(() => {
     saveMemory(memory);
   }, [memory]);
+
+  // Optional Firebase Cloud Sync (offline-first: app never blocks on login)
+  const {
+    user: cloudUser,
+    authReady: cloudAuthReady,
+    signingIn: cloudSigningIn,
+    authError: cloudAuthError,
+    clearAuthError: clearCloudAuthError,
+    signIn: signInCloud,
+    signOut: signOutCloud,
+  } = useFirebaseAuth();
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string>('');
+  const [cloudSyncError, setCloudSyncError] = useState<string>('');
+  const cloudKnownIdsRef = useRef<CloudPullResult['existingIds'] | null>(null);
+  const cloudLastFingerprintRef = useRef<string>('');
+  const cloudHydratedUidRef = useRef<string | null>(null);
+  const cloudSyncInFlightRef = useRef(false);
+  const memoryRef = useRef(memory);
+  memoryRef.current = memory;
+
+  const formatSyncTime = () =>
+    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const runInitialCloudSync = useCallback(
+    async (activeUser: NonNullable<typeof cloudUser>, notify = false) => {
+      if (cloudSyncInFlightRef.current) return;
+      if (!activeUser.emailVerified) {
+        setCloudSyncError('Please verify your Google email address before syncing.');
+        return;
+      }
+      cloudSyncInFlightRef.current = true;
+      setCloudSyncing(true);
+      setCloudSyncError('');
+      try {
+        await ensureOwnerDocs(activeUser);
+        const pulled = await pullCloudState(activeUser.uid);
+        const mergedState = mergeAppStates(pulled.state, stateRef.current);
+        const mergedMemory: ChatMemory = { ...pulled.memory, ...memoryRef.current };
+        const mergedFp = computeSyncFingerprint(mergedState, mergedMemory);
+        const pulledFp = computeSyncFingerprint(pulled.state, pulled.memory);
+
+        let nextIds = pulled.existingIds;
+        if (mergedFp !== pulledFp || !pulled.existingIds.preferences) {
+          nextIds = await pushCloudState(activeUser, mergedState, mergedMemory, pulled.existingIds);
+        }
+
+        cloudKnownIdsRef.current = nextIds;
+        cloudLastFingerprintRef.current = mergedFp;
+        cloudHydratedUidRef.current = activeUser.uid;
+
+        const localFp = computeSyncFingerprint(stateRef.current, memoryRef.current);
+        if (mergedFp !== localFp) {
+          hydrationDoneRef.current = true;
+          setState(mergedState);
+          setMemory(mergedMemory);
+        }
+        setCloudLastSyncedAt(formatSyncTime());
+        if (notify) showToast('Synced with cloud');
+      } catch (error) {
+        setCloudSyncError(formatCloudErrorMessage(error));
+        if (notify) showToast('Cloud sync failed');
+      } finally {
+        cloudSyncInFlightRef.current = false;
+        setCloudSyncing(false);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    if (!cloudAuthReady) return;
+    if (!cloudUser) {
+      cloudHydratedUidRef.current = null;
+      cloudKnownIdsRef.current = null;
+      cloudLastFingerprintRef.current = '';
+      setCloudSyncError('');
+      return;
+    }
+    if (cloudHydratedUidRef.current === cloudUser.uid) return;
+    void runInitialCloudSync(cloudUser, false);
+  }, [cloudAuthReady, cloudUser, runInitialCloudSync]);
+
+  // Debounced auto-sync (>= 2000ms) while signed in
+  useEffect(() => {
+    if (!cloudUser || !cloudUser.emailVerified || !isOnline) return;
+    if (cloudHydratedUidRef.current !== cloudUser.uid) return;
+    if (!cloudKnownIdsRef.current) return;
+
+    const currentFp = computeSyncFingerprint(state, memory);
+    if (currentFp === cloudLastFingerprintRef.current) return;
+
+    const timerId = window.setTimeout(async () => {
+      if (cloudSyncInFlightRef.current || !cloudKnownIdsRef.current) return;
+      const latestState = stateRef.current;
+      const latestMemory = memoryRef.current;
+      const latestFp = computeSyncFingerprint(latestState, latestMemory);
+      if (latestFp === cloudLastFingerprintRef.current) return;
+
+      cloudSyncInFlightRef.current = true;
+      setCloudSyncing(true);
+      setCloudSyncError('');
+      try {
+        const nextIds = await pushCloudState(
+          cloudUser,
+          latestState,
+          latestMemory,
+          cloudKnownIdsRef.current
+        );
+        cloudKnownIdsRef.current = nextIds;
+        cloudLastFingerprintRef.current = latestFp;
+        setCloudLastSyncedAt(formatSyncTime());
+      } catch (error) {
+        setCloudSyncError(formatCloudErrorMessage(error));
+      } finally {
+        cloudSyncInFlightRef.current = false;
+        setCloudSyncing(false);
+      }
+    }, 2000);
+
+    return () => window.clearTimeout(timerId);
+  }, [cloudUser, isOnline, state, memory]);
+
+  const handleCloudSignIn = async () => {
+    clearCloudAuthError();
+    setCloudSyncError('');
+    const signedInUser = await signInCloud();
+    if (signedInUser) {
+      await runInitialCloudSync(signedInUser, true);
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    setCloudSyncError('');
+    await signOutCloud();
+    showToast('Signed out');
+  };
 
   const memoryLabel = (key: string): string => {
     const text = key.replace(/_/g, ' ');
@@ -3643,6 +3789,74 @@ export default function App() {
                 Add
               </button>
             </div>
+          </div>
+
+          <div className="block" id="settings-cloud-sync">
+            <div className="block-head">
+              <div>
+                <h2>Cloud sync</h2>
+                <p>Optional backup across your devices. Your data stays on this device unless you sign in.</p>
+              </div>
+            </div>
+            {cloudUser ? (
+              <>
+                <div className="setting">
+                  <div>
+                    <span className="row-title">
+                      {cloudUser.displayName || 'Google account'}
+                    </span>
+                    <span className="row-meta">
+                      {cloudUser.email || 'Signed in'}
+                      {cloudSyncing
+                        ? ' · Syncing...'
+                        : cloudLastSyncedAt
+                          ? ` · Synced at ${cloudLastSyncedAt}`
+                          : ''}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={cloudSyncing || !isOnline}
+                      onClick={() => void runInitialCloudSync(cloudUser, true)}
+                    >
+                      {cloudSyncing ? 'Syncing...' : 'Sync now'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={cloudSyncing}
+                      onClick={() => void handleCloudSignOut()}
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="setting">
+                <div>
+                  <span className="row-title">Sign in to back up</span>
+                  <span className="row-meta">
+                    Keep tasks, sessions, routine templates, exceptions, and AI memory in sync.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={cloudSigningIn || !isOnline}
+                  onClick={() => void handleCloudSignIn()}
+                >
+                  {cloudSigningIn ? 'Signing in...' : 'Sign in with Google'}
+                </button>
+              </div>
+            )}
+            {(cloudAuthError || cloudSyncError) && (
+              <p className="fine" role="alert">
+                {cloudSyncError || cloudAuthError}
+              </p>
+            )}
           </div>
 
           <div className="block">

@@ -1,0 +1,658 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Shared helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStr(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
+    }
+
+    function isValidDate(d) {
+      return d is string
+        && d.size() == 10
+        && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOptDate(d) {
+      return d is string
+        && d.size() <= 10
+        && d.matches('^$|^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTime(t) {
+      return t is string
+        && t.size() == 5
+        && t.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidOptTime(t) {
+      return t is string
+        && t.size() <= 5
+        && t.matches('^$|^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidDayKey(k) {
+      return k is string
+        && k in ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+    }
+
+    function isValidEmail(e) {
+      return e is string
+        && e.size() >= 3
+        && e.size() <= 254
+        && e.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidSlotsList(slots) {
+      return slots is list
+        && slots.size() <= 30
+        && (slots.size() == 0
+          || (slots[0] is map
+            && slots[0].keys().size() <= 15
+            && slots[slots.size() - 1] is map
+            && slots[slots.size() - 1].keys().size() <= 15));
+    }
+
+    function hasOwnerDoc(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // 3. Standalone entity validators (no existing() or diff() inside)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidStr(data.displayName, 0, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateAccount(data) {
+      return data.keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidEmail(data.email)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'reminderTime',
+          'motivationalNotificationsEnabled',
+          'alarmSoundId',
+          'examStartDate',
+          'examName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'reminderTime',
+          'motivationalNotificationsEnabled',
+          'alarmSoundId',
+          'examStartDate',
+          'examName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidTime(data.reminderTime)
+        && data.motivationalNotificationsEnabled is bool
+        && isValidStr(data.alarmSoundId, 1, 64)
+        && isValidOptDate(data.examStartDate)
+        && isValidStr(data.examName, 0, 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyTask(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'taskId',
+          'date',
+          'subject',
+          'title',
+          'duration',
+          'done',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'taskId',
+          'date',
+          'time',
+          'subject',
+          'title',
+          'duration',
+          'done',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.taskId is number
+        && data.taskId > 0
+        && data.taskId <= 9999999999999
+        && isValidDate(data.date)
+        && (!('time' in data) || isValidOptTime(data.time))
+        && isValidStr(data.subject, 1, 60)
+        && isValidStr(data.title, 1, 180)
+        && data.duration is number
+        && data.duration >= 1
+        && data.duration <= 1440
+        && data.done is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFocusSession(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'date',
+          'minutes',
+          'subject',
+          'topic',
+          'at',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'date',
+          'minutes',
+          'subject',
+          'topic',
+          'at',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidDate(data.date)
+        && data.minutes is number
+        && data.minutes > 0
+        && data.minutes <= 1440
+        && isValidStr(data.subject, 1, 60)
+        && isValidStr(data.topic, 0, 180)
+        && isValidStr(data.at, 10, 40)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoutineDay(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'key',
+          'shortLabel',
+          'label',
+          'subtitle',
+          'primaryFocus',
+          'selfStudyTarget',
+          'specialRuleText',
+          'tuitionSummary',
+          'slots',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'key',
+          'shortLabel',
+          'label',
+          'subtitle',
+          'primaryFocus',
+          'selfStudyTarget',
+          'specialRuleTitle',
+          'specialRuleText',
+          'tuitionSummary',
+          'slots',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidDayKey(data.key)
+        && isValidStr(data.shortLabel, 0, 12)
+        && isValidStr(data.label, 0, 20)
+        && isValidStr(data.subtitle, 0, 80)
+        && isValidStr(data.primaryFocus, 0, 160)
+        && isValidStr(data.selfStudyTarget, 0, 40)
+        && (!('specialRuleTitle' in data) || isValidStr(data.specialRuleTitle, 0, 100))
+        && isValidStr(data.specialRuleText, 0, 240)
+        && isValidStr(data.tuitionSummary, 0, 160)
+        && isValidSlotsList(data.slots)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScheduleException(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'date',
+          'key',
+          'shortLabel',
+          'label',
+          'subtitle',
+          'primaryFocus',
+          'selfStudyTarget',
+          'specialRuleText',
+          'tuitionSummary',
+          'slots',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'date',
+          'key',
+          'shortLabel',
+          'label',
+          'subtitle',
+          'primaryFocus',
+          'selfStudyTarget',
+          'specialRuleTitle',
+          'specialRuleText',
+          'tuitionSummary',
+          'slots',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidDate(data.date)
+        && isValidDayKey(data.key)
+        && isValidStr(data.shortLabel, 0, 12)
+        && isValidStr(data.label, 0, 20)
+        && isValidStr(data.subtitle, 0, 80)
+        && isValidStr(data.primaryFocus, 0, 160)
+        && isValidStr(data.selfStudyTarget, 0, 40)
+        && (!('specialRuleTitle' in data) || isValidStr(data.specialRuleTitle, 0, 100))
+        && isValidStr(data.specialRuleText, 0, 240)
+        && isValidStr(data.tuitionSummary, 0, 160)
+        && isValidSlotsList(data.slots)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemoryEntry(data) {
+      return data.keys().hasAll(['ownerId', 'key', 'value', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'key', 'value', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidStr(data.key, 1, 64)
+        && data.key.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidStr(data.value, 1, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoutineCheck(data) {
+      return data.keys().hasAll(['ownerId', 'date', 'dayKey', 'slots', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'date', 'dayKey', 'slots', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidDate(data.date)
+        && isValidDayKey(data.dayKey)
+        && data.slots is map
+        && data.slots.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Root owner profile document (Master Gate anchor)
+    match /users/{userId} {
+      allow get: if isValidId(userId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isValidUserProfile(incoming());
+
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && changedKeys().hasOnly(['displayName', 'updatedAt'])
+        && isValidUserProfile(incoming());
+
+      allow delete: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      // 5. PII-isolated private account document
+      match /private/{docId} {
+        allow get: if isValidId(userId)
+          && docId == 'account'
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && docId == 'account'
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidUserPrivateAccount(incoming());
+
+        allow update: if isValidId(userId)
+          && docId == 'account'
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly(['email', 'updatedAt'])
+          && isValidUserPrivateAccount(incoming());
+
+        allow delete: if isValidId(userId)
+          && docId == 'account'
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 6. User preferences
+      match /preferences/{prefId} {
+        allow get: if isValidId(userId)
+          && prefId == 'settings'
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && prefId == 'settings'
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidUserPreferences(incoming());
+
+        allow update: if isValidId(userId)
+          && prefId == 'settings'
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly([
+            'reminderTime',
+            'motivationalNotificationsEnabled',
+            'alarmSoundId',
+            'examStartDate',
+            'examName',
+            'updatedAt'
+          ])
+          && isValidUserPreferences(incoming());
+
+        allow delete: if isValidId(userId)
+          && prefId == 'settings'
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 7. Study tasks
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId)
+          && isValidId(taskId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidStudyTask(incoming());
+
+        allow update: if isValidId(userId)
+          && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().taskId == existing().taskId
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly(['date', 'time', 'subject', 'title', 'duration', 'done', 'updatedAt'])
+          && isValidStudyTask(incoming());
+
+        allow delete: if isValidId(userId)
+          && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 8. Immutable focus sessions
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(sessionId)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && isValidFocusSession(incoming());
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId)
+          && isValidId(sessionId)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 9. Recurring weekday templates
+      match /routineTemplates/{dayKey} {
+        allow get: if isValidId(userId)
+          && isValidDayKey(dayKey)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidDayKey(dayKey)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().key == dayKey
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidRoutineDay(incoming());
+
+        allow update: if isValidId(userId)
+          && isValidDayKey(dayKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().key == existing().key
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly([
+            'shortLabel',
+            'label',
+            'subtitle',
+            'primaryFocus',
+            'selfStudyTarget',
+            'specialRuleTitle',
+            'specialRuleText',
+            'tuitionSummary',
+            'slots',
+            'updatedAt'
+          ])
+          && isValidRoutineDay(incoming());
+
+        allow delete: if isValidId(userId)
+          && isValidDayKey(dayKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 10. One-off date-specific schedule exceptions
+      match /scheduleExceptions/{dateISO} {
+        allow get: if isValidId(userId)
+          && isValidDate(dateISO)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidDate(dateISO)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().date == dateISO
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidScheduleException(incoming());
+
+        allow update: if isValidId(userId)
+          && isValidDate(dateISO)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().date == existing().date
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly([
+            'key',
+            'shortLabel',
+            'label',
+            'subtitle',
+            'primaryFocus',
+            'selfStudyTarget',
+            'specialRuleTitle',
+            'specialRuleText',
+            'tuitionSummary',
+            'slots',
+            'updatedAt'
+          ])
+          && isValidScheduleException(incoming());
+
+        allow delete: if isValidId(userId)
+          && isValidDate(dateISO)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 11. Persistent AI memory entries
+      match /memory/{memKey} {
+        allow get: if isValidId(userId)
+          && isValidId(memKey)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(memKey)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().key == memKey
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidMemoryEntry(incoming());
+
+        allow update: if isValidId(userId)
+          && isValidId(memKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().key == existing().key
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly(['value', 'updatedAt'])
+          && isValidMemoryEntry(incoming());
+
+        allow delete: if isValidId(userId)
+          && isValidId(memKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 12. Routine completion check maps
+      match /checks/{checkKey} {
+        allow get: if isValidId(userId)
+          && isValidId(checkKey)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(checkKey)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidRoutineCheck(incoming());
+
+        allow update: if isValidId(userId)
+          && isValidId(checkKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().date == existing().date
+          && incoming().dayKey == existing().dayKey
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly(['slots', 'updatedAt'])
+          && isValidRoutineCheck(incoming());
+
+        allow delete: if isValidId(userId)
+          && isValidId(checkKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
