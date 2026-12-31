@@ -36,13 +36,32 @@ test('accepts only a current, verified token for this project', async () => {
   await assert.rejects(verifyFirebaseToken('not-a-token', keys));
 });
 
-test('AI routes refuse requests without a valid sign-in', async () => {
+test('AI routes work without a sign-in (bad input is rejected as a bad request, not an auth error)', async () => {
   for (const route of ['routine-chat', 'transcribe']) {
     for (const headers of [{}, { Authorization: 'Bearer junk' }] as Record<string, string>[]) {
       const res = await fetch(`${base}/api/ai/${route}`, { method: 'POST', headers, body: '{}' });
-      assert.equal(res.status, 401);
+      assert.equal(res.status, 400);
     }
   }
+});
+
+test('limits anonymous AI requests per IP', async () => {
+  const ip = '10.2.0.1';
+  for (let i = 0; i < 15; i++) {
+    const res = await fetch(`${base}/api/ai/routine-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+      body: '{}',
+    });
+    assert.equal(res.status, 400);
+  }
+  const blocked = await fetch(`${base}/api/ai/routine-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+    body: '{}',
+  });
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
 });
 
 test('the Android app may send the Authorization header', async () => {

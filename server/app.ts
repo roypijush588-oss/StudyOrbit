@@ -202,23 +202,26 @@ function withinRateLimit(id: string, res: Response): boolean {
   return true;
 }
 
-// The AI routes spend the owner's Gemini quota, so they need a signed-in student.
-async function requireUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+// The AI routes spend the owner's Gemini quota. Sign-in is optional: every
+// caller is limited by IP, and a signed-in student is also limited per account.
+async function rateLimitAccount(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (req.method !== 'POST') {
     next();
     return;
   }
   const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-  const verify: typeof verifyFirebaseToken = req.app.locals.verifyToken || verifyFirebaseToken;
-  let uid: string;
-  try {
-    if (!token) throw new Error('No token');
-    uid = await verify(token);
-  } catch {
-    res.status(401).json({ error: 'Please sign in with Google to use the AI.' });
+  if (!token) {
+    next();
     return;
   }
-  if (withinRateLimit(`user:${uid}`, res)) next();
+  const verify: typeof verifyFirebaseToken = req.app.locals.verifyToken || verifyFirebaseToken;
+  try {
+    const uid = await verify(token);
+    if (withinRateLimit(`user:${uid}`, res)) next();
+  } catch {
+    // Treat an invalid or expired token as an anonymous caller (IP limit only).
+    next();
+  }
 }
 
 const PRIMARY_FALLBACK_TIMEOUT_MS = 15_000;
@@ -1017,7 +1020,7 @@ app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
 });
 
 // Runs before body parsing so rejected requests never cost a large upload parse.
-app.use('/api/ai', rateLimitAi, requireUser);
+app.use('/api/ai', rateLimitAi, rateLimitAccount);
 
 // Avoid hanging if a serverless runtime (such as Vercel) already parsed req.body.
 app.use((req: Request, res: Response, next: NextFunction) => {

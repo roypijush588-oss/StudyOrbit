@@ -20,7 +20,6 @@ import {
   SquarePen,
   X,
 } from 'lucide-react';
-import { useFirebaseAuth } from './FirebaseProvider';
 import { aiHeaders } from '../utils/aiAuth';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo } from '../data/studySystem';
 import {
@@ -241,7 +240,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   onResetRoutine,
   onNotify,
 }) => {
-  const { user, signingIn, signIn, authError } = useFirebaseAuth();
   const [sendingId, setSendingId] = useState('');
   const messages = sessions.find((s) => s.id === activeId)?.messages || [];
 
@@ -587,12 +585,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   const sendMessage = async (overrideText?: string) => {
     const trimmed = (overrideText ?? input).trim();
     if ((!trimmed && attachments.length === 0) || sending || transcribing) return;
-    // Keep what was typed, so it can be sent after signing in.
-    if (!user) {
-      setStatusError('Please sign in with Google to use the AI.');
-      return;
-    }
-
     const currentAttachments = attachments;
     const attachmentNames = currentAttachments.map((a) => a.name);
 
@@ -1409,14 +1401,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
       <div className="routine-chat-dock">
         <div className="routine-chat-dock-inner">
-          {!user && (
-            <div className="routine-chat-inline-error" role="status">
-              <span>{authError || 'Sign in with Google to use the AI.'}</span>
-              <button type="button" onClick={() => void signIn()} disabled={signingIn}>
-                {signingIn ? 'Signing in…' : 'Sign in'}
-              </button>
-            </div>
-          )}
           {statusError && (
             <div className="routine-chat-inline-error" role="alert">
               <span>{statusError}</span>
