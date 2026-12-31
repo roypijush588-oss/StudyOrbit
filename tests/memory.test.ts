@@ -93,3 +93,25 @@ test('strips malformed/unclosed plan fences and deduplicates routine slot IDs', 
   const ids = deduped.routineProposal.days[0].slots.map((s: any) => s.id);
   assert.equal(new Set(ids).size, 3);
 });
+
+test('tidies a proposed day: time order, missing ends, overlaps', async () => {
+  const slots = [
+    { start: '9:00 AM', end: '10:00 AM', title: 'School' },
+    { start: '12:30 AM', title: 'Sleep' },
+    { start: '4:00 AM', title: 'Wake up' },
+    { start: '5:00 AM', end: '9:30 AM', title: 'Physics', meta: 'Study · 270 min' },
+  ];
+  replyText = '```routine-json\n' + JSON.stringify({ days: [{ key: 'monday', slots }] }) + '\n```';
+  const out = await chat({ nowTime: '4:10 AM' });
+  assert.match(sent, /Current local time: 4:10 AM/);
+  assert.deepEqual(
+    out.routineProposal.days[0].slots.map((s: any) => [s.start, s.end, s.title]),
+    [
+      ['4:00 AM', '5:00 AM', 'Wake up'],
+      ['5:00 AM', '9:00 AM', 'Physics'],
+      ['9:00 AM', '10:00 AM', 'School'],
+      ['12:30 AM', undefined, 'Sleep'],
+    ]
+  );
+  assert.equal(out.routineProposal.days[0].slots[1].meta, 'Study · 240 min');
+});

@@ -346,9 +346,21 @@ Rules for JSON blocks:
 - \`examType\` must be \`"public"\` or \`"local"\`.
 - For \`days\`, \`key\` must be one of: monday, tuesday, wednesday, thursday, friday, saturday, sunday; \`category\` must be one of: routine, study, break, tuition, health, recall, error, prep; include 8–18 realistic chronological blocks from waking to sleep (follow the student's sleep preferences; only when they have given none, protect ~7.5–8 hours of sleep).
 - For \`milestoneTasks\`, \`time\` is optional 24-hour \`"HH:MM"\` format, and \`duration\` is minutes (15–240).
+
+Daily plan rules (whenever the student asks for a daily plan, today's or tomorrow's plan, or a routine):
+- Build it from the student's OWN routine, in this order of priority: what they just said, then Saved memory, then the routine blocks marked "saved by the student". Use "app default template" blocks only for gaps, and say so in one line.
+- Keep their fixed times (wake, sleep, naps, school, tuition, meals, prayer, exercise) exactly. Improve how the free time is used; do not move or delete their habits.
+- Cover the whole day from waking to sleep with no overlaps and no unexplained gaps, in time order. Every slot has both "start" and "end" as "h:mm AM/PM".
+- Give the weakest or hardest subject the freshest long block. Study in 45–90 minute blocks with 5–15 minute breaks, and finish the study day with a short recall or error-review block.
+- Write specific titles that say the subject and the task ("Physics: optics numericals"), never just "Study".
+- Keep it achievable: do not exceed the study hours they usually manage unless they ask.
+- For "today", "tomorrow" or one named day, set "date" on that entry. If "today" and the current time is given, plan from that time onward and keep earlier saved blocks as they were.
+- Do not stall with questions when the routine is already known: make the plan and state any assumption in one line.
+- Above the block, write only a short note: the day's top 3 priorities and anything you changed. Do not repeat the whole timetable in the reply.
+
 - Emit at most ONE plan block per reply (either \`exam-plan-json\` OR \`routine-json\`, never both).
 - If you still need essential info from the student (especially for a school/tuition test where the date or chapters aren't mentioned), ask concise clarifying questions WITHOUT emitting a JSON block yet.
-- Write in clear, warm, practical English unless the student asks otherwise.
+- Write in clear, warm, practical language: reply and write slot titles in the language the student writes in, unless they ask otherwise. JSON keys and category values stay in English.
 
 Memory and topic (automatic):
 - "Saved memory" in the input holds facts the student already told you. Use them without asking again. They override the routine template, the example times above and any default. Only the student's newer words can change them.
@@ -392,6 +404,40 @@ function isSafeHttpUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+function toMinutes(time: string | undefined): number | null {
+  const m = time?.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!m) return null;
+  const meridiem = m[3]?.toUpperCase();
+  let hours = Number(m[1]);
+  const minutes = Number(m[2]);
+  if (minutes > 59 || (meridiem ? hours < 1 || hours > 12 : hours > 23)) return null;
+  if (meridiem) hours = (hours % 12) + (meridiem === 'PM' ? 12 : 0);
+  return hours * 60 + minutes;
+}
+
+// Times before this belong to the end of the day (a 12:30 AM bedtime), not its start.
+const DAY_STARTS_AT = 3 * 60;
+
+// Puts the model's blocks in time order, fills a missing end from the next block
+// and cuts a block short where it runs into the next one.
+function tidySlots(slots: RoutineSlot[]): RoutineSlot[] {
+  // Leave the plan as written if any start time cannot be read.
+  if (slots.some((s) => toMinutes(s.start) === null)) return slots;
+  const position = (time: string) => (toMinutes(time)! - DAY_STARTS_AT + 1440) % 1440;
+  const sorted = [...slots].sort((a, b) => position(a.start) - position(b.start));
+  return sorted.map((slot, i) => {
+    const next = sorted[i + 1];
+    if (!next || position(next.start) === position(slot.start)) return slot;
+    const room = position(next.start) - position(slot.start);
+    if (!slot.end) return { ...slot, end: next.start };
+    const end = toMinutes(slot.end);
+    if (end === null) return slot;
+    const length = (end - toMinutes(slot.start)! + 1440) % 1440;
+    if (length <= room) return slot;
+    return { ...slot, end: next.start, meta: slot.meta.replace(/\b\d+ min\b/, `${room} min`) };
+  });
 }
 
 function sanitizeDayPlan(raw: unknown): DayPlanData | null {
@@ -448,6 +494,7 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
   }
 
   if (slots.length === 0) return null;
+  const tidied = tidySlots(slots);
 
   const specialRuleTitle = cleanString(raw.specialRuleTitle, 100);
   return {
@@ -467,7 +514,7 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
         ? 'Applies to this date only.'
         : 'Follow blocks steadily with short breaks.'),
     tuitionSummary: cleanString(raw.tuitionSummary, 160) || 'As scheduled',
-    slots,
+    slots: tidied,
   };
 }
 
@@ -1083,6 +1130,8 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     typeof body.todayISO === 'string' && isValidISODate(body.todayISO.trim())
       ? body.todayISO.trim()
       : new Date().toISOString().slice(0, 10);
+  const rawTime = cleanString(body.nowTime, 8);
+  const clientTime = toMinutes(rawTime) === null ? '' : rawTime;
 
   const history: ChatMessageInput[] = [];
   for (const rawMsg of body.messages.slice(-MAX_HISTORY_MESSAGES)) {
@@ -1193,7 +1242,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   const inputBlocks: Array<Record<string, unknown>> = [
     {
       type: 'text',
-      text: `Today's local date: ${clientTodayISO} (${getWeekdayForISO(clientTodayISO)}).`,
+      text: `Today's local date: ${clientTodayISO} (${getWeekdayForISO(clientTodayISO)}).${clientTime ? ` Current local time: ${clientTime}.` : ''}`,
     },
   ];
 

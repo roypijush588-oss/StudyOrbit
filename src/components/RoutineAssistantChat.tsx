@@ -617,6 +617,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
             model,
             researchMode: model === 'gemini-helium' ? researchMode : 'off',
             todayISO,
+            nowTime: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
             currentRoutine: currentWeeklySystem,
             customDayKeys,
             memory,
