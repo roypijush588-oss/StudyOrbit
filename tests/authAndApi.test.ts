@@ -68,3 +68,13 @@ test('firestore.rules enforces atomic existsAfter/getAfter, resource==null gets,
   assert.match(rules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
   assert.doesNotMatch(rules, /allow read, write: if true/);
 });
+
+test('Android Google Sign-In uses default OIDC scopes and removes unrelated Plan-X workflow', () => {
+  const firebaseSrc = fs.readFileSync('src/firebase.ts', 'utf8');
+  assert.match(firebaseSrc, /skipAuthOnlyAuthorizationAfterSignIn:\s*true/);
+  assert.doesNotMatch(firebaseSrc, /scopes:\s*\['email',\s*'profile'\]/);
+  assert.match(firebaseSrc, /GoogleAuthProvider\.credential\(result\.idToken\)/);
+  assert.match(firebaseSrc, /signInWithCredential\(auth,\s*credential\)/);
+  assert.equal(fs.existsSync('.github/workflows/planx-apk.yml'), false);
+  assert.equal(fs.existsSync('.github/workflows/build-apk.yml'), true);
+});

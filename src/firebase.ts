@@ -118,6 +118,7 @@ async function ensureNativeGoogleInit(): Promise<void> {
     google: {
       webClientId: GOOGLE_WEB_CLIENT_ID,
       mode: 'online',
+      skipAuthOnlyAuthorizationAfterSignIn: true,
     },
   });
   nativeGoogleInitialized = true;
@@ -129,7 +130,6 @@ export async function signInWithGoogle(): Promise<User> {
     const res = await SocialLogin.login({
       provider: 'google',
       options: {
-        scopes: ['email', 'profile'],
         style: 'standard',
         filterByAuthorizedAccounts: false,
       },

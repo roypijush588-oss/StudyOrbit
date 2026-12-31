@@ -35,6 +35,12 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Type-check TypeScript
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
       - name: Build Vite production bundle
         run: npm run build
 
@@ -47,6 +53,15 @@ jobs:
       - name: Build Debug APK with Gradle
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Verify generated APK exists and is not empty
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "Error: $APK_PATH was not generated or is empty."
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

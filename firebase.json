@@ -1,0 +1,13 @@
+{
+  "firestore": {
+    "database": "ai-studio-11-0c5c2f2f-fd7d-4450-8608-9b1c6e28b96f",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8080
+    },
+    "singleProjectMode": true
+  }
+}
