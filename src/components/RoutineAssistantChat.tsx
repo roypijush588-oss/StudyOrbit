@@ -21,6 +21,11 @@ import {
   X,
 } from 'lucide-react';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo } from '../data/studySystem';
+import {
+  getRoutineProposalKey,
+  isRoutineProposalApplied,
+  isValidExceptionDate,
+} from '../utils/scheduleExceptions';
 import { Capacitor } from '@capacitor/core';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
 import { apiUrl } from '../utils/api';
@@ -81,7 +86,7 @@ export interface ChatMessage {
   verificationStatus?: VerificationStatus;
   verificationNotice?: string;
   examPlanApplied?: boolean;
-  appliedDays?: DayKey[];
+  appliedDays?: string[];
   modelUsed?: string;
   isError?: boolean;
   createdAt: number;
@@ -100,6 +105,7 @@ interface PendingAttachment {
 interface RoutineAssistantChatProps {
   todayISO: string;
   currentWeeklySystem: Record<DayKey, DayPlanData>;
+  scheduleExceptions?: Record<string, DayPlanData>;
   customDayKeys: DayKey[];
   sessions: ChatSession<ChatMessage>[];
   setSessions: React.Dispatch<React.SetStateAction<ChatSession<ChatMessage>[]>>;
@@ -219,6 +225,7 @@ const planNote = (m: ChatMessage): string | undefined => {
 export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   todayISO,
   currentWeeklySystem,
+  scheduleExceptions,
   customDayKeys,
   sessions,
   setSessions,
@@ -720,7 +727,10 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     setMessages((prev) =>
       prev.map((m) => {
         if (m.id !== messageId) return m;
-        const merged = new Set<DayKey>([...(m.appliedDays || []), ...days.map((d) => d.key)]);
+        const merged = new Set<string>([
+          ...(m.appliedDays || []),
+          ...days.map((d) => getRoutineProposalKey(d)),
+        ]);
         return { ...m, appliedDays: Array.from(merged) };
       })
     );
@@ -1228,7 +1238,16 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                   const proposal = msg.routineProposal;
                   const isExpanded = Boolean(expandedProposals[msg.id]);
                   const appliedSet = new Set(msg.appliedDays || []);
-                  const allApplied = proposal.days.every((d) => appliedSet.has(d.key));
+                  const allApplied = proposal.days.every((d) =>
+                    isRoutineProposalApplied(msg.appliedDays, d)
+                  );
+                  const formatProposalDate = (iso: string) =>
+                    new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                      timeZone: 'UTC',
+                    });
 
                   return (
                     <div className="routine-proposal-card">
@@ -1253,15 +1272,24 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
                       <div className="routine-proposal-days">
                         {proposal.days.map((day) => {
-                          const isApplied = appliedSet.has(day.key);
-                          const currentDay = currentWeeklySystem[day.key];
+                          const proposalKey = getRoutineProposalKey(day);
+                          const isOneOff = isValidExceptionDate(day.date);
+                          const isApplied = appliedSet.has(proposalKey);
+                          const currentDay =
+                            isOneOff && day.date && scheduleExceptions?.[day.date]
+                              ? scheduleExceptions[day.date]
+                              : currentWeeklySystem[day.key];
                           const curSlots = currentDay?.slots.length ?? 0;
                           const curTarget = currentDay?.selfStudyTarget || '—';
                           return (
-                            <div key={day.key} className="routine-proposal-day-block">
+                            <div key={proposalKey} className="routine-proposal-day-block">
                               <div className="routine-proposal-day-top">
                                 <div>
-                                  <span className="routine-proposal-day-name">{day.label}</span>
+                                  <span className="routine-proposal-day-name">
+                                    {isOneOff && day.date
+                                      ? `${day.shortLabel}, ${formatProposalDate(day.date)} (One-off only)`
+                                      : day.label}
+                                  </span>
                                   <span className="routine-proposal-day-meta">
                                     {day.slots.length} blocks · {day.selfStudyTarget} self-study
                                   </span>
@@ -1276,6 +1304,8 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                                       <>
                                         <Check size={11} /> Applied
                                       </>
+                                    ) : isOneOff && day.date ? (
+                                      `Apply ${formatProposalDate(day.date)}`
                                     ) : (
                                       `Apply ${day.shortLabel}`
                                     )}
@@ -1332,10 +1362,12 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                             <>
                               <Check size={14} /> Applied to routine
                             </>
+                          ) : proposal.days.length === 1 && isValidExceptionDate(proposal.days[0].date) ? (
+                            `Apply for ${formatProposalDate(proposal.days[0].date)} only`
                           ) : proposal.days.length === 1 ? (
                             `Apply ${proposal.days[0].label} routine`
                           ) : (
-                            `Apply all ${proposal.days.length} days`
+                            `Apply all ${proposal.days.length} updates`
                           )}
                         </button>
                       </div>

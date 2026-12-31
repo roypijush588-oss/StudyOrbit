@@ -33,6 +33,7 @@ export interface RoutineSlot {
 
 export interface DayPlanData {
   key: DayKey;
+  date?: string;
   shortLabel: string;
   label: string;
   subtitle: string;
@@ -329,7 +330,7 @@ Your job is to handle everything from a single natural message in the chatbox:
 }
 \`\`\`
 
-3. If the student is ONLY updating their daily/weekly routine (no new exam schedule/dates to change), emit a single fenced \`routine-json\` block instead:
+3. If the student is updating their daily/weekly routine (no new exam schedule/dates to change), emit a single fenced \`routine-json\` block instead:
 
 \`\`\`routine-json
 {
@@ -340,6 +341,8 @@ Your job is to handle everything from a single natural message in the chatbox:
 
 Rules for JSON blocks:
 - All dates MUST be valid \`YYYY-MM-DD\` format anchored to the student's current local date provided in context.
+- For ONE-OFF date-specific schedule changes/exceptions (e.g. "January 1st", "tomorrow only", "holiday this Friday", "special schedule for 2027-01-01"), MUST include \`"date": "YYYY-MM-DD"\` on that entry inside \`days\`. That applies ONLY to that single calendar date and preserves the recurring weekly template.
+- For RECURRING weekly template changes (e.g. "every Friday", "update my weekly routine"), OMIT \`"date"\`.
 - \`examType\` must be \`"public"\` or \`"local"\`.
 - For \`days\`, \`key\` must be one of: monday, tuesday, wednesday, thursday, friday, saturday, sunday; \`category\` must be one of: routine, study, break, tuition, health, recall, error, prep; include 8–18 realistic chronological blocks from waking to sleep (follow the student's sleep preferences; only when they have given none, protect ~7.5–8 hours of sleep).
 - For \`milestoneTasks\`, \`time\` is optional 24-hour \`"HH:MM"\` format, and \`duration\` is minutes (15–240).
@@ -393,9 +396,23 @@ function isSafeHttpUrl(rawUrl: string): boolean {
 
 function sanitizeDayPlan(raw: unknown): DayPlanData | null {
   if (!isRecord(raw)) return null;
-  const rawKey = typeof raw.key === 'string' ? raw.key.trim().toLowerCase() : '';
-  if (!VALID_DAY_KEYS.has(rawKey)) return null;
-  const key = rawKey as DayKey;
+
+  let normalizedDate: string | undefined;
+  let key: DayKey;
+
+  if (raw.date !== undefined && raw.date !== null && raw.date !== '') {
+    const rawDate = typeof raw.date === 'string' ? raw.date.trim() : '';
+    if (!isValidISODate(rawDate)) return null;
+    normalizedDate = rawDate;
+    const [y, m, d] = rawDate.split('-').map(Number);
+    const utcDay = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    key = WEEKDAY_NAMES[utcDay].toLowerCase() as DayKey;
+  } else {
+    const rawKey = typeof raw.key === 'string' ? raw.key.trim().toLowerCase() : '';
+    if (!VALID_DAY_KEYS.has(rawKey)) return null;
+    key = rawKey as DayKey;
+  }
+
   const meta = DAY_META[key];
 
   if (!Array.isArray(raw.slots) || raw.slots.length === 0) return null;
@@ -435,14 +452,20 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
   const specialRuleTitle = cleanString(raw.specialRuleTitle, 100);
   return {
     key,
+    ...(normalizedDate ? { date: normalizedDate } : {}),
     shortLabel: meta.shortLabel,
     label: meta.label,
-    subtitle: cleanString(raw.subtitle, 80) || 'Custom Study Day',
+    subtitle:
+      cleanString(raw.subtitle, 80) ||
+      (normalizedDate ? 'One-off Schedule' : 'Custom Study Day'),
     primaryFocus: cleanString(raw.primaryFocus, 160) || 'Balanced Study Plan',
     selfStudyTarget: cleanString(raw.selfStudyTarget, 40) || '4–5 h',
     ...(specialRuleTitle ? { specialRuleTitle } : {}),
     specialRuleText:
-      cleanString(raw.specialRuleText, 240) || 'Follow blocks steadily with short breaks.',
+      cleanString(raw.specialRuleText, 240) ||
+      (normalizedDate
+        ? 'Applies to this date only.'
+        : 'Follow blocks steadily with short breaks.'),
     tuitionSummary: cleanString(raw.tuitionSummary, 160) || 'As scheduled',
     slots,
   };
@@ -530,11 +553,12 @@ function extractRoutineProposal(text: string): {
     return { cleanedReply: stripFences(text), routineProposal: null };
   }
 
-  const deduped = new Map<DayKey, DayPlanData>();
+  const deduped = new Map<string, DayPlanData>();
   for (const rawDay of parsed.days) {
     const cleanDay = sanitizeDayPlan(rawDay);
     if (cleanDay) {
-      deduped.set(cleanDay.key, cleanDay);
+      const mapKey = cleanDay.date ? `date:${cleanDay.date}` : `day:${cleanDay.key}`;
+      deduped.set(mapKey, cleanDay);
     }
   }
 

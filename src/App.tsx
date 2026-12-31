@@ -27,8 +27,22 @@ import {
   DayPlanData,
   RoutineSlot,
   WEEKLY_SYSTEM,
-  getTodayDayKey,
 } from './data/studySystem';
+import {
+  formatWeekRange as formatCycleWeekRange,
+  getWeekBounds,
+  getWeeklyStudySummary,
+  msUntilNextLocalMidnight,
+  resolveSessionDate,
+  shiftCalendarDate,
+  type WeeklyStudySummary,
+} from './utils/weeklyCycle';
+import {
+  applyRoutineUpdates,
+  getSortedExceptionDates,
+  removeDateException,
+  resolveScheduleForDate,
+} from './utils/scheduleExceptions';
 import {
   ChatMessage,
   ExamPlanProposal,
@@ -199,11 +213,7 @@ const todayISO = (): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-const addDays = (iso: string, n: number): string => {
-  const d = new Date(`${iso}T12:00:00`);
-  d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const addDays = (iso: string, n: number): string => shiftCalendarDate(iso, n);
 
 const fmtDate = (iso: string): string =>
   new Date(`${iso}T12:00:00`).toLocaleDateString('en-IN', {
@@ -293,13 +303,7 @@ const getDayKeyForISO = (iso: string): DayKey => {
   return DAY_INDEX_MAP[idx];
 };
 
-const getWeekDates = (anchorISO: string): string[] => {
-  const d = new Date(`${anchorISO}T12:00:00`);
-  const day = d.getDay();
-  const diffToMon = day === 0 ? -6 : 1 - day;
-  const mondayISO = addDays(anchorISO, diffToMon);
-  return Array.from({ length: 7 }, (_, i) => addDays(mondayISO, i));
-};
+const getWeekDates = (anchorISO: string): string[] => getWeekBounds(anchorISO).dates;
 
 const getMonthGridDates = (anchorISO: string): { iso: string; inMonth: boolean }[] => {
   const d = new Date(`${anchorISO}T12:00:00`);
@@ -572,25 +576,26 @@ function TimerWheelColumn({
   );
 }
 
-function WeekBars({ sessions }: { sessions: FocusSession[] }) {
-  const labels = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-  const today = todayISO();
-  const dates = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
-  const vals = dates.map((d) =>
-    sessions.filter((s) => s.date === d).reduce((a, s) => a + s.minutes, 0)
-  );
-  const max = Math.max(60, ...vals);
+function WeekBars({ summary }: { summary: WeeklyStudySummary }) {
+  const max = Math.max(60, ...summary.days.map((d) => d.minutes));
 
   return (
-    <div className="week-bars">
-      {dates.map((d, i) => {
-        const dayIndex = new Date(`${d}T12:00:00`).getDay();
-        const barHeight = Math.max(3, (vals[i] / max) * 96);
+    <div
+      className="week-bars"
+      role="group"
+      aria-label={`Weekly study time, Monday ${summary.weekStart} to Sunday ${summary.weekEnd}: ${minsText(summary.totalMinutes)} total`}
+    >
+      {summary.days.map((day) => {
+        const barHeight = Math.max(3, (day.minutes / max) * 96);
         return (
-          <div className={`week-bar-wrap ${d === today ? 'today' : ''}`} key={d}>
-            <div className="week-val">{vals[i] ? minsText(vals[i]) : ''}</div>
+          <div
+            className={`week-bar-wrap ${day.isToday ? 'today' : ''}`}
+            key={day.date}
+            title={`${day.shortName} ${day.date}: ${day.minutes > 0 ? minsText(day.minutes) : '0h 0m'}`}
+          >
+            <div className="week-val">{day.minutes ? minsText(day.minutes) : ''}</div>
             <div className="week-bar" style={{ height: `${barHeight}px` }} />
-            <div className="week-label">{labels[dayIndex]}</div>
+            <div className="week-label">{day.label}</div>
           </div>
         );
       })}
@@ -1060,11 +1065,53 @@ export default function App() {
   );
   const hasAnyRoutine = customRoutineDayKeys.length > 0;
 
-  const today = todayISO();
-  const todayDayKey = getTodayDayKey();
-  const todayDayPlan = effectiveWeeklySystem[todayDayKey];
+  const [today, setToday] = useState<string>(todayISO);
+  useEffect(() => {
+    let timerId: number | null = null;
+    const syncToday = () => {
+      const next = todayISO();
+      setToday((prev) => (prev === next ? prev : next));
+    };
+    const scheduleMidnightCheck = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        syncToday();
+        scheduleMidnightCheck();
+      }, msUntilNextLocalMidnight());
+    };
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncToday();
+        scheduleMidnightCheck();
+      }
+    };
+    scheduleMidnightCheck();
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, []);
+  const todayDayKey = getDayKeyForISO(today);
+  const todayResolved = useMemo(
+    () => resolveScheduleForDate(today, effectiveWeeklySystem, state.scheduleExceptions),
+    [today, effectiveWeeklySystem, state.scheduleExceptions]
+  );
+  const todayDayPlan = todayResolved.plan;
+  const todayIsException = todayResolved.isException;
   const activeDayKey = getDayKeyForISO(selectedDate);
-  const activeDayPlan = effectiveWeeklySystem[activeDayKey];
+  const activeResolved = useMemo(
+    () => resolveScheduleForDate(selectedDate, effectiveWeeklySystem, state.scheduleExceptions),
+    [selectedDate, effectiveWeeklySystem, state.scheduleExceptions]
+  );
+  const activeDayPlan = activeResolved.plan;
+  const activeIsException = activeResolved.isException;
+  const sortedExceptionDates = useMemo(
+    () => getSortedExceptionDates(state.scheduleExceptions),
+    [state.scheduleExceptions]
+  );
 
   const selectedDayChecks = state.routineChecks[`${selectedDate}:${activeDayKey}`] || {};
   const todayChecks = state.routineChecks[`${today}:${todayDayKey}`] || {};
@@ -1131,23 +1178,51 @@ export default function App() {
 
   const applyRoutineDays = useCallback((days: DayPlanData[]) => {
     if (days.length === 0) return;
+    const { appliedRecurring, appliedExceptions } = applyRoutineUpdates(
+      undefined,
+      undefined,
+      days
+    );
+    if (appliedRecurring.length === 0 && appliedExceptions.length === 0) return;
+
     setState((prev) => {
-      const nextCustom: Partial<Record<DayKey, DayPlanData>> = {
-        ...(prev.customWeeklySystem || {}),
-      };
-      for (const day of days) {
-        nextCustom[day.key] = day;
-      }
+      const merged = applyRoutineUpdates(
+        prev.customWeeklySystem,
+        prev.scheduleExceptions,
+        days
+      );
       return {
         ...prev,
-        customWeeklySystem: nextCustom,
+        customWeeklySystem: merged.customWeeklySystem,
+        scheduleExceptions: merged.scheduleExceptions,
       };
     });
-    showToast(
-      days.length === 1
-        ? `${days[0].label} routine updated`
-        : `Updated routine for ${days.length} days`
-    );
+
+    if (appliedExceptions.length > 0 && appliedRecurring.length === 0) {
+      showToast(
+        appliedExceptions.length === 1 && appliedExceptions[0].date
+          ? `One-off schedule saved for ${fmtDate(appliedExceptions[0].date)} (${appliedExceptions[0].label} routine unchanged)`
+          : `Saved ${appliedExceptions.length} one-off date exceptions`
+      );
+    } else if (appliedExceptions.length > 0 && appliedRecurring.length > 0) {
+      showToast(
+        `Updated ${appliedRecurring.length} weekly day${appliedRecurring.length === 1 ? '' : 's'} and ${appliedExceptions.length} one-off date${appliedExceptions.length === 1 ? '' : 's'}`
+      );
+    } else {
+      showToast(
+        appliedRecurring.length === 1
+          ? `${appliedRecurring[0].label} routine updated`
+          : `Updated routine for ${appliedRecurring.length} days`
+      );
+    }
+  }, [showToast]);
+
+  const removeScheduleException = useCallback((dateISO: string) => {
+    setState((prev) => ({
+      ...prev,
+      scheduleExceptions: removeDateException(prev.scheduleExceptions, dateISO),
+    }));
+    showToast(`Exception removed for ${fmtDate(dateISO)} — reverted to weekly routine`);
   }, [showToast]);
 
   const resetRoutineToDefault = useCallback(() => {
@@ -1161,7 +1236,11 @@ export default function App() {
   const getDayProgress = useCallback(
     (iso: string) => {
       const dk = getDayKeyForISO(iso);
-      const plan = effectiveWeeklySystem[dk];
+      const { plan, isException } = resolveScheduleForDate(
+        iso,
+        effectiveWeeklySystem,
+        state.scheduleExceptions
+      );
       const checks = state.routineChecks[`${iso}:${dk}`] || {};
       const routineDone = plan.slots.filter((s) => checks[s.id]).length;
       const routineTotal = plan.slots.length;
@@ -1171,9 +1250,9 @@ export default function App() {
       const done = routineDone + extraDone;
       const total = routineTotal + extraTotal;
       const percent = total ? Math.round((done / total) * 100) : 0;
-      return { routineDone, routineTotal, extraDone, extraTotal, done, total, percent };
+      return { routineDone, routineTotal, extraDone, extraTotal, done, total, percent, isException };
     },
-    [effectiveWeeklySystem, state.routineChecks, state.tasks]
+    [effectiveWeeklySystem, state.scheduleExceptions, state.routineChecks, state.tasks]
   );
 
   const selectedDayProgress = useMemo(
@@ -2083,12 +2162,11 @@ export default function App() {
           };
         }
 
-        const nextWeekly: Partial<Record<DayKey, DayPlanData>> = {
-          ...(prev.customWeeklySystem || {}),
-        };
-        for (const day of proposal.days) {
-          nextWeekly[day.key] = day;
-        }
+        const routineMerged = applyRoutineUpdates(
+          prev.customWeeklySystem,
+          prev.scheduleExceptions,
+          proposal.days
+        );
 
         return {
           ...prev,
@@ -2096,7 +2174,12 @@ export default function App() {
           examStartDate: proposal.examStartDate,
           customExams: proposal.exams,
           ...(proposal.phases.length > 0 ? { customPhases: proposal.phases } : {}),
-          ...(proposal.days.length > 0 ? { customWeeklySystem: nextWeekly } : {}),
+          ...(proposal.days.length > 0
+            ? {
+                customWeeklySystem: routineMerged.customWeeklySystem,
+                scheduleExceptions: routineMerged.scheduleExceptions,
+              }
+            : {}),
           tasks: nextTasks,
         };
       });
@@ -2194,16 +2277,23 @@ export default function App() {
     [effectiveExams, today]
   );
 
-  const weekSessions = useMemo(() => {
-    const start = addDays(today, -6);
-    return state.sessions.filter((s) => s.date >= start && s.date <= today);
-  }, [state.sessions, today]);
-
-  const weekMinutes = weekSessions.reduce((a, s) => a + s.minutes, 0);
+  const weeklySummary = useMemo(
+    () => getWeeklyStudySummary(state.sessions, today),
+    [state.sessions, today]
+  );
+  const weekRangeLabel = useMemo(
+    () => formatCycleWeekRange(weeklySummary.weekStart, weeklySummary.weekEnd),
+    [weeklySummary.weekStart, weeklySummary.weekEnd]
+  );
+  const weekMinutes = weeklySummary.totalMinutes;
   const totalMinutes = state.sessions.reduce((a, s) => a + s.minutes, 0);
-  const todaysFocusMinutes = state.sessions
-    .filter((s) => s.date === today)
-    .reduce((a, s) => a + s.minutes, 0);
+  const todaysFocusMinutes = useMemo(
+    () =>
+      state.sessions
+        .filter((s) => resolveSessionDate(s) === today)
+        .reduce((a, s) => a + s.minutes, 0),
+    [state.sessions, today]
+  );
 
   const todayRoutineDone = todayDayPlan.slots.filter((s) => todayChecks[s.id]).length;
   const todayRoutineTotal = todayDayPlan.slots.length;
@@ -2230,8 +2320,10 @@ export default function App() {
       let routineDone = 0;
       let routineTotal = 0;
       for (const key of routineKeys) {
-        const [, dayKeyRaw] = key.split(':');
-        const plan = effectiveWeeklySystem[dayKeyRaw as DayKey];
+        const [dateISO, dayKeyRaw] = key.split(':');
+        const plan = dateISO
+          ? resolveScheduleForDate(dateISO, effectiveWeeklySystem, state.scheduleExceptions).plan
+          : effectiveWeeklySystem[dayKeyRaw as DayKey];
         if (!plan) continue;
         const checks = state.routineChecks[key] || {};
         for (const slot of plan.slots) {
@@ -2260,7 +2352,7 @@ export default function App() {
         focusMins,
       };
     });
-  }, [effectiveWeeklySystem, state.tasks, state.routineChecks, state.sessions, today, todayDayKey]);
+  }, [effectiveWeeklySystem, state.scheduleExceptions, state.tasks, state.routineChecks, state.sessions, today, todayDayKey]);
 
   const filteredTasks = useMemo(() => {
     const sorted = [...state.tasks].sort((a, b) => a.date.localeCompare(b.date));
@@ -2540,7 +2632,7 @@ export default function App() {
           </header>
 
           {renderMetrics([
-            { label: 'This week', value: minsText(weekMinutes), note: 'Focus time recorded' },
+            { label: 'This week', value: minsText(weekMinutes), note: `Mon–Sun · ${weekRangeLabel}` },
             { label: 'Today’s focus', value: minsText(todaysFocusMinutes), note: 'Completed timer sessions' },
             {
               label: 'Routine today',
@@ -2577,7 +2669,7 @@ export default function App() {
                   <h2>Today’s schedule</h2>
                   <p>
                     {todayDayPlan.slots.length > 0
-                      ? `${todayDayPlan.subtitle} (${todayDayPlan.selfStudyTarget})`
+                      ? `${todayIsException ? 'One-off schedule · ' : ''}${todayDayPlan.subtitle} (${todayDayPlan.selfStudyTarget})`
                       : 'No routine created yet'}
                   </p>
                 </div>
@@ -2585,7 +2677,7 @@ export default function App() {
                   type="button"
                   className="link"
                   onClick={() => {
-                    if (!hasAnyRoutine) {
+                    if (!hasAnyRoutine && !todayIsException) {
                       navigate('chat');
                       return;
                     }
@@ -2594,7 +2686,7 @@ export default function App() {
                     navigate('planner');
                   }}
                 >
-                  {hasAnyRoutine ? 'Manage plan' : 'Ask AI'}
+                  {hasAnyRoutine || todayIsException ? 'Manage plan' : 'Ask AI'}
                 </button>
               </div>
               {todayDayPlan.slots.length === 0 ? (
@@ -2622,12 +2714,15 @@ export default function App() {
             <div>
               <div className="block">
                 <div className="block-head">
-                  <h2>Last 7 days</h2>
+                  <div>
+                    <h2>Last 7 days</h2>
+                    <p>Mon–Sun · {weekRangeLabel}</p>
+                  </div>
                   <button type="button" className="link" onClick={() => navigate('analytics')}>
                     Full progress
                   </button>
                 </div>
-                <WeekBars sessions={weekSessions} />
+                <WeekBars summary={weeklySummary} />
               </div>
               <div className="block">
                 <div className="shortcuts">
@@ -2698,10 +2793,11 @@ export default function App() {
                     <button
                       key={iso}
                       type="button"
-                      className={`cal-day ${inMonth ? '' : 'outside'} ${iso === today ? 'today' : ''} ${isSelected ? 'selected' : ''}`}
+                      className={`cal-day ${inMonth ? '' : 'outside'} ${iso === today ? 'today' : ''} ${isSelected ? 'selected' : ''} ${prog.isException ? 'has-exception' : ''}`}
                       style={getToneVars(prog.percent)}
                       aria-pressed={isSelected}
-                      aria-label={`${fmtDate(iso)}, ${prog.percent}% done`}
+                      aria-label={`${fmtDate(iso)}, ${prog.percent}% done${prog.isException ? ', one-off exception' : ''}`}
+                      title={prog.isException ? `One-off schedule exception for ${fmtDate(iso)}` : undefined}
                       onClick={() => {
                         setSelectedDate(iso);
                         if (!inMonth) setCalendarAnchor(iso);
@@ -2758,12 +2854,33 @@ export default function App() {
                 </div>
               </div>
 
-              {activeDayPlan.specialRuleTitle && (
+              {activeIsException ? (
+                <div className="notice notice-with-action">
+                  <div>
+                    <strong>
+                      {activeDayPlan.specialRuleTitle
+                        ? `${activeDayPlan.specialRuleTitle} — One-off (${fmtDate(selectedDate)})`
+                        : `One-off schedule for ${fmtDate(selectedDate)}`}
+                    </strong>
+                    <p>
+                      {activeDayPlan.specialRuleText ||
+                        `Applies to ${fmtDate(selectedDate)} only. Your recurring ${activeDayPlan.label} routine is unchanged.`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => removeScheduleException(selectedDate)}
+                  >
+                    Remove exception
+                  </button>
+                </div>
+              ) : activeDayPlan.specialRuleTitle ? (
                 <div className="notice">
                   <strong>{activeDayPlan.specialRuleTitle}</strong>
                   <p>{activeDayPlan.specialRuleText}</p>
                 </div>
-              )}
+              ) : null}
 
               {activeDayPlan.slots.length === 0 ? (
                 <div className="empty">
@@ -2888,6 +3005,43 @@ export default function App() {
               </div>
             )}
           </div>
+
+          {sortedExceptionDates.length > 0 && (
+            <div className="block">
+              <div className="block-head">
+                <div>
+                  <h2>One-off date exceptions</h2>
+                  <p>Apply only to the listed calendar date. Your recurring weekly template stays unchanged.</p>
+                </div>
+              </div>
+              {sortedExceptionDates.map((dateISO) => {
+                const ex = state.scheduleExceptions?.[dateISO];
+                if (!ex) return null;
+                return (
+                  <div key={dateISO} className="exam-row">
+                    <div>
+                      <div className="row-title">{fmtDate(dateISO)}</div>
+                      <div className="row-meta">{ex.label}</div>
+                    </div>
+                    <div>
+                      <div className="row-title">{ex.subtitle}</div>
+                      <div className="row-meta">
+                        {ex.slots.length} block{ex.slots.length === 1 ? '' : 's'} · {ex.selfStudyTarget} self-study
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn small"
+                      aria-label={`Remove exception for ${fmtDate(dateISO)}`}
+                      onClick={() => removeScheduleException(dateISO)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="block">
             <div className="block-head">
@@ -3136,7 +3290,7 @@ export default function App() {
           </header>
           {renderMetrics([
             { label: 'Total focus', value: minsText(totalMinutes), note: 'All recorded sessions' },
-            { label: 'This week', value: minsText(weekMinutes), note: 'Last 7 days' },
+            { label: 'This week', value: minsText(weekMinutes), note: `Mon–Sun · ${weekRangeLabel}` },
             { label: 'Today’s routine', value: `${todayRoutineRate}%`, note: `${todayRoutineDone} of ${todayRoutineTotal} blocks`, tone: todayRoutineRate },
             {
               label: 'Extra tasks done',
@@ -3165,8 +3319,18 @@ export default function App() {
               ))}
             </div>
             <div className="block">
-              <div className="block-head"><h2>Study time, last 7 days</h2></div>
-              <WeekBars sessions={weekSessions} />
+              <div className="block-head">
+                <div>
+                  <h2>Study time, last 7 days</h2>
+                  <p>
+                    Mon–Sun · {weekRangeLabel}
+                    {weeklySummary.archivedMinutes > 0
+                      ? ` · ${minsText(weeklySummary.archivedMinutes)} archived earlier`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <WeekBars summary={weeklySummary} />
             </div>
           </div>
         </section>
@@ -3192,6 +3356,7 @@ export default function App() {
             key={chatResetKey}
             todayISO={today}
             currentWeeklySystem={effectiveWeeklySystem}
+            scheduleExceptions={state.scheduleExceptions}
             customDayKeys={customRoutineDayKeys}
             sessions={sessions}
             setSessions={setSessions}

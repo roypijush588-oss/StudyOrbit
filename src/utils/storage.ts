@@ -1,6 +1,7 @@
 import { clearChatData } from './chatStore';
 import type { DayKey, DayPlanData, ExamItem, PhaseInfo, RoutineSlot, SlotCategory } from '../data/studySystem';
 import { sanitizeAlarmSoundId } from './alarmSounds';
+import { getDayKeyForCalendarDate, isValidExceptionDate } from './scheduleExceptions';
 
 export interface StudyTask {
   id: number;
@@ -31,6 +32,7 @@ export interface AppState {
   customAlarmSoundLabel?: string;
   examChecklist?: Record<string, boolean>;
   customWeeklySystem?: Partial<Record<DayKey, DayPlanData>>;
+  scheduleExceptions?: Record<string, DayPlanData>;
   examStartDate?: string;
   examName?: string;
   customExams?: ExamItem[];
@@ -81,6 +83,7 @@ export const createEmptyAppState = (): AppState => ({
   customAlarmSoundLabel: '',
   examChecklist: {},
   customWeeklySystem: {},
+  scheduleExceptions: {},
   examStartDate: '',
   examName: '',
   customExams: [],
@@ -216,6 +219,88 @@ const VALID_SLOT_CATEGORIES = new Set<string>([
   'prep',
 ]);
 
+const sanitizeDayPlanObject = (
+  rawPlan: unknown,
+  key: DayKey,
+  date?: string
+): DayPlanData | null => {
+  const meta = VALID_DAY_META[key];
+  if (!meta || !isPlainObject(rawPlan) || !Array.isArray(rawPlan.slots)) return null;
+
+  const slots: RoutineSlot[] = [];
+  const usedIds = new Set<string>();
+  for (let i = 0; i < rawPlan.slots.length && slots.length < 30; i++) {
+    const s = rawPlan.slots[i];
+    if (!isPlainObject(s)) continue;
+    const start = typeof s.start === 'string' ? s.start.trim().slice(0, 32) : '';
+    const title = typeof s.title === 'string' ? s.title.trim().slice(0, 180) : '';
+    if (!start || !title) continue;
+    const end = typeof s.end === 'string' ? s.end.trim().slice(0, 32) : '';
+    const slotMeta =
+      typeof s.meta === 'string' && s.meta.trim() ? s.meta.trim().slice(0, 100) : 'Scheduled';
+    const rawCat = typeof s.category === 'string' ? s.category.trim().toLowerCase() : '';
+    const category = (VALID_SLOT_CATEGORIES.has(rawCat) ? rawCat : 'study') as SlotCategory;
+    const baseId =
+      typeof s.id === 'string' && s.id.trim()
+        ? s.id.trim().slice(0, 48)
+        : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
+    let id = baseId;
+    let suffix = 2;
+    while (usedIds.has(id)) {
+      id = `${baseId.slice(0, 42)}-${suffix++}`;
+    }
+    usedIds.add(id);
+    slots.push({
+      id,
+      start,
+      ...(end ? { end } : {}),
+      title,
+      meta: slotMeta,
+      category,
+    });
+  }
+
+  if (slots.length === 0) return null;
+
+  const specialRuleTitle =
+    typeof rawPlan.specialRuleTitle === 'string' && rawPlan.specialRuleTitle.trim()
+      ? rawPlan.specialRuleTitle.trim().slice(0, 100)
+      : undefined;
+
+  return {
+    key,
+    ...(date ? { date } : {}),
+    shortLabel: meta.shortLabel,
+    label: meta.label,
+    subtitle:
+      typeof rawPlan.subtitle === 'string' && rawPlan.subtitle.trim()
+        ? rawPlan.subtitle.trim().slice(0, 80)
+        : date
+          ? 'One-off Schedule'
+          : 'Custom Study Day',
+    primaryFocus:
+      typeof rawPlan.primaryFocus === 'string' && rawPlan.primaryFocus.trim()
+        ? rawPlan.primaryFocus.trim().slice(0, 160)
+        : 'Balanced Study Plan',
+    selfStudyTarget:
+      typeof rawPlan.selfStudyTarget === 'string' && rawPlan.selfStudyTarget.trim()
+        ? rawPlan.selfStudyTarget.trim().slice(0, 40)
+        : '4–5 h',
+    ...(specialRuleTitle ? { specialRuleTitle } : {}),
+    specialRuleText:
+      typeof rawPlan.specialRuleText === 'string' && rawPlan.specialRuleText.trim()
+        ? rawPlan.specialRuleText.trim().slice(0, 240)
+        : date
+          ? 'Applies to this date only.'
+          : 'Follow blocks steadily with short breaks.',
+    tuitionSummary:
+      typeof rawPlan.tuitionSummary === 'string' && rawPlan.tuitionSummary.trim()
+        ? rawPlan.tuitionSummary.trim().slice(0, 160)
+        : 'As scheduled',
+    slots,
+  };
+};
+
 const sanitizeCustomWeeklySystem = (
   raw: unknown
 ): Partial<Record<DayKey, DayPlanData>> => {
@@ -224,76 +309,33 @@ const sanitizeCustomWeeklySystem = (
 
   for (const [rawKey, rawPlan] of Object.entries(raw)) {
     const key = rawKey.trim().toLowerCase() as DayKey;
-    const meta = VALID_DAY_META[key];
-    if (!meta || !isPlainObject(rawPlan) || !Array.isArray(rawPlan.slots)) continue;
-
-    const slots: RoutineSlot[] = [];
-    const usedIds = new Set<string>();
-    for (let i = 0; i < rawPlan.slots.length && slots.length < 30; i++) {
-      const s = rawPlan.slots[i];
-      if (!isPlainObject(s)) continue;
-      const start = typeof s.start === 'string' ? s.start.trim().slice(0, 32) : '';
-      const title = typeof s.title === 'string' ? s.title.trim().slice(0, 180) : '';
-      if (!start || !title) continue;
-      const end = typeof s.end === 'string' ? s.end.trim().slice(0, 32) : '';
-      const slotMeta =
-        typeof s.meta === 'string' && s.meta.trim() ? s.meta.trim().slice(0, 100) : 'Scheduled';
-      const rawCat = typeof s.category === 'string' ? s.category.trim().toLowerCase() : '';
-      const category = (VALID_SLOT_CATEGORIES.has(rawCat) ? rawCat : 'study') as SlotCategory;
-      const baseId =
-        typeof s.id === 'string' && s.id.trim()
-          ? s.id.trim().slice(0, 48)
-          : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
-      let id = baseId;
-      let suffix = 2;
-      while (usedIds.has(id)) {
-        id = `${baseId.slice(0, 42)}-${suffix++}`;
-      }
-      usedIds.add(id);
-      slots.push({
-        id,
-        start,
-        ...(end ? { end } : {}),
-        title,
-        meta: slotMeta,
-        category,
-      });
+    if (!VALID_DAY_META[key]) continue;
+    const plan = sanitizeDayPlanObject(rawPlan, key);
+    if (plan) {
+      result[key] = plan;
     }
+  }
 
-    if (slots.length === 0) continue;
+  return result;
+};
 
-    const specialRuleTitle =
-      typeof rawPlan.specialRuleTitle === 'string' && rawPlan.specialRuleTitle.trim()
-        ? rawPlan.specialRuleTitle.trim().slice(0, 100)
-        : undefined;
+const sanitizeScheduleExceptions = (
+  raw: unknown
+): Record<string, DayPlanData> => {
+  if (!isPlainObject(raw)) return {};
+  const result: Record<string, DayPlanData> = {};
+  let count = 0;
 
-    result[key] = {
-      key,
-      shortLabel: meta.shortLabel,
-      label: meta.label,
-      subtitle:
-        typeof rawPlan.subtitle === 'string' && rawPlan.subtitle.trim()
-          ? rawPlan.subtitle.trim().slice(0, 80)
-          : 'Custom Study Day',
-      primaryFocus:
-        typeof rawPlan.primaryFocus === 'string' && rawPlan.primaryFocus.trim()
-          ? rawPlan.primaryFocus.trim().slice(0, 160)
-          : 'Balanced Study Plan',
-      selfStudyTarget:
-        typeof rawPlan.selfStudyTarget === 'string' && rawPlan.selfStudyTarget.trim()
-          ? rawPlan.selfStudyTarget.trim().slice(0, 40)
-          : '4–5 h',
-      ...(specialRuleTitle ? { specialRuleTitle } : {}),
-      specialRuleText:
-        typeof rawPlan.specialRuleText === 'string' && rawPlan.specialRuleText.trim()
-          ? rawPlan.specialRuleText.trim().slice(0, 240)
-          : 'Follow blocks steadily with short breaks.',
-      tuitionSummary:
-        typeof rawPlan.tuitionSummary === 'string' && rawPlan.tuitionSummary.trim()
-          ? rawPlan.tuitionSummary.trim().slice(0, 160)
-          : 'As scheduled',
-      slots,
-    };
+  for (const [rawDate, rawPlan] of Object.entries(raw)) {
+    if (count >= 120) break;
+    const date = rawDate.trim();
+    if (!isValidExceptionDate(date)) continue;
+    const key = getDayKeyForCalendarDate(date);
+    const plan = sanitizeDayPlanObject(rawPlan, key, date);
+    if (plan) {
+      result[date] = plan;
+      count += 1;
+    }
   }
 
   return result;
@@ -399,6 +441,7 @@ const isRecognizedAppPayload = (raw: unknown): raw is Record<string, unknown> =>
     'reminderTime' in raw ||
     'examChecklist' in raw ||
     'customWeeklySystem' in raw ||
+    'scheduleExceptions' in raw ||
     'examStartDate' in raw ||
     'customExams' in raw ||
     'secondaryExams' in raw
@@ -459,6 +502,7 @@ export const normalizeAppState = (raw: unknown): AppState | null => {
     customAlarmSoundLabel,
     examChecklist: sanitizeExamChecklist(raw.examChecklist),
     customWeeklySystem: sanitizeCustomWeeklySystem(raw.customWeeklySystem),
+    scheduleExceptions: sanitizeScheduleExceptions(raw.scheduleExceptions),
     examStartDate:
       typeof raw.examStartDate === 'string' && isValidISODate(raw.examStartDate.trim())
         ? raw.examStartDate.trim()
@@ -481,6 +525,9 @@ export const hasMeaningfulAppData = (state: AppState): boolean => {
   if (state.customPhases && state.customPhases.length > 0) return true;
   if (state.secondaryExams && state.secondaryExams.length > 0) return true;
   if (state.customWeeklySystem && Object.keys(state.customWeeklySystem).length > 0) {
+    return true;
+  }
+  if (state.scheduleExceptions && Object.keys(state.scheduleExceptions).length > 0) {
     return true;
   }
   for (const dayChecks of Object.values(state.routineChecks)) {
@@ -744,6 +791,10 @@ export const mergeAppStates = (base: AppState, extra: AppState): AppState => {
     customWeeklySystem: {
       ...(base.customWeeklySystem || {}),
       ...(extra.customWeeklySystem || {}),
+    },
+    scheduleExceptions: {
+      ...(base.scheduleExceptions || {}),
+      ...(extra.scheduleExceptions || {}),
     },
     examStartDate: extra.examStartDate || base.examStartDate || '',
     examName: extra.examName || base.examName || '',

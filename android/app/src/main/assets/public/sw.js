@@ -1,17 +1,17 @@
 const CACHE_PREFIX = 'madhyamik-focus-';
-const CACHE_VERSION = 'v2-39ff1a37ed';
+const CACHE_VERSION = 'v2-5664d5637c';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_URLS = [
   "/",
   "/apple-touch-icon.png",
-  "/assets/bricolage-grotesque-extra-wght-normal-DEFwL0lm.woff2",
-  "/assets/bricolage-grotesque-latin-ext-wght-normal-fWpxrYwH.woff2",
-  "/assets/bricolage-grotesque-latin-wght-normal-C2m4YLzX.woff2",
+  "/assets/bricolage-grotesque-extra-wght-normal-C_duwAv3.woff2",
+  "/assets/bricolage-grotesque-latin-ext-wght-normal-C9D8_D4y.woff2",
+  "/assets/bricolage-grotesque-latin-wght-normal-icZdXV1O.woff2",
   "/assets/bricolage-grotesque-vietnamese-wght-normal-Cu4hhym5.woff2",
-  "/assets/index-BcFVgb2e.css",
-  "/assets/index-C4e9nVM2.js",
-  "/assets/instrument-sans-latin-ext-wght-normal-8NMZjYNS.woff2",
+  "/assets/index-BRXCFdYi.js",
+  "/assets/index-_nTOrfcd.css",
+  "/assets/instrument-sans-latin-ext-wght-normal-Bq59TKT7.woff2",
   "/assets/instrument-sans-latin-wght-normal-C3if3YWj.woff2",
   "/icon-192.png",
   "/icon-512.png",

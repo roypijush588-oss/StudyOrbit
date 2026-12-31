@@ -28,6 +28,8 @@ export interface RoutineSlot {
 
 export interface DayPlanData {
   key: DayKey;
+  /** Present only for one-off calendar date exceptions (YYYY-MM-DD); omitted on recurring weekday templates. */
+  date?: string;
   shortLabel: string;
   label: string;
   subtitle: string;

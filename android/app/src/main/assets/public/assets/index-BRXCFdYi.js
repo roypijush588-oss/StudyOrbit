@@ -12172,17 +12172,6 @@ var DAY_ORDER = [
 	"saturday",
 	"sunday"
 ];
-var getTodayDayKey = () => {
-	return [
-		"sunday",
-		"monday",
-		"tuesday",
-		"wednesday",
-		"thursday",
-		"friday",
-		"saturday"
-	][(/* @__PURE__ */ new Date()).getDay()];
-};
 var WEEKLY_SYSTEM = {
 	monday: {
 		key: "monday",
@@ -13119,6 +13108,345 @@ var WEEKLY_SYSTEM = {
 		]
 	}
 };
+// src/utils/weeklyCycle.ts
+var DAY_LABELS = [
+	"M",
+	"T",
+	"W",
+	"T",
+	"F",
+	"S",
+	"S"
+];
+var DAY_SHORT_NAMES = [
+	"Mon",
+	"Tue",
+	"Wed",
+	"Thu",
+	"Fri",
+	"Sat",
+	"Sun"
+];
+var MONTH_SHORT_NAMES = [
+	"Jan",
+	"Feb",
+	"Mar",
+	"Apr",
+	"May",
+	"Jun",
+	"Jul",
+	"Aug",
+	"Sep",
+	"Oct",
+	"Nov",
+	"Dec"
+];
+var ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+var ISO_TIMESTAMP_WITH_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+function parseISODateParts(iso) {
+	if (typeof iso !== "string") return null;
+	const match = ISO_DATE_RE.exec(iso.trim());
+	if (!match) return null;
+	const y = Number(match[1]);
+	const m = Number(match[2]);
+	const d = Number(match[3]);
+	const dt = new Date(Date.UTC(y, m - 1, d));
+	if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+	return {
+		y,
+		m,
+		d
+	};
+}
+function formatUTCCalendarDate(dt) {
+	return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+function toISODateInTimeZone(date, timeZone) {
+	if (!timeZone) return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+	const parts = new Intl.DateTimeFormat("en-CA", {
+		timeZone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit"
+	}).formatToParts(date);
+	const year = parts.find((p) => p.type === "year")?.value;
+	const month = parts.find((p) => p.type === "month")?.value;
+	const day = parts.find((p) => p.type === "day")?.value;
+	if (!year || !month || !day) return toISODateInTimeZone(date);
+	return `${year}-${month}-${day}`;
+}
+/**
+* Pure UTC calendar arithmetic avoids DST 23h/25h transitions and timezone drift.
+*/
+function shiftCalendarDate(iso, deltaDays) {
+	const parts = parseISODateParts(iso);
+	if (!parts) return iso;
+	return formatUTCCalendarDate(new Date(Date.UTC(parts.y, parts.m - 1, parts.d + deltaDays)));
+}
+/**
+* Returns ISO 8601 day index: Monday = 1, Tuesday = 2, ..., Sunday = 7.
+*/
+function getISOWeekday(iso) {
+	const parts = parseISODateParts(iso);
+	if (!parts) return 1;
+	const jsDay = new Date(Date.UTC(parts.y, parts.m - 1, parts.d)).getUTCDay();
+	return jsDay === 0 ? 7 : jsDay;
+}
+/**
+* Computes the strict Monday (index 1) through Sunday (index 7) bounds for a given date.
+*/
+function getWeekBounds(referenceISO) {
+	const normalized = parseISODateParts(referenceISO) ? referenceISO.trim() : toISODateInTimeZone(/* @__PURE__ */ new Date());
+	const weekStart = shiftCalendarDate(normalized, -(getISOWeekday(normalized) - 1));
+	const dates = Array.from({ length: 7 }, (_, i) => shiftCalendarDate(weekStart, i));
+	return {
+		weekStart,
+		weekEnd: dates[6],
+		dates
+	};
+}
+/**
+* Resolves a study session's calendar date in the target timezone (local by default).
+* Uses `session.at` when it is an explicit timezone-aware instant so sessions logged
+* near midnight align accurately across timezones, while preserving `session.date`
+* for legacy/imported records that carry the synthetic noon-UTC fallback timestamp.
+*/
+function resolveSessionDate(session, timeZone) {
+	const fallbackDate = typeof session.date === "string" ? session.date.trim() : "";
+	const hasValidDate = parseISODateParts(fallbackDate) !== null;
+	const at = typeof session.at === "string" ? session.at.trim() : "";
+	if (!(hasValidDate && at === `${fallbackDate}T12:00:00.000Z`) && at && ISO_TIMESTAMP_WITH_TZ_RE.test(at)) {
+		const parsed = new Date(at);
+		if (!Number.isNaN(parsed.getTime())) return toISODateInTimeZone(parsed, timeZone);
+	}
+	return hasValidDate ? fallbackDate : null;
+}
+/**
+* Aggregates study session durations strictly inside the Monday–Sunday weekly cycle
+* containing `referenceISO`, without mutating or discarding historical archive logs.
+*/
+function getWeeklyStudySummary(sessions, referenceISO, timeZone) {
+	const today = parseISODateParts(referenceISO) ? referenceISO.trim() : toISODateInTimeZone(/* @__PURE__ */ new Date(), timeZone);
+	const { weekStart, weekEnd, dates } = getWeekBounds(today);
+	const days = dates.map((date, idx) => ({
+		date,
+		dayIndex: idx + 1,
+		label: DAY_LABELS[idx],
+		shortName: DAY_SHORT_NAMES[idx],
+		minutes: 0,
+		sessionCount: 0,
+		isToday: date === today
+	}));
+	const dayByDate = new Map(days.map((d) => [d.date, d]));
+	const currentWeekSessions = [];
+	let totalMinutes = 0;
+	let archivedMinutes = 0;
+	for (const session of sessions) {
+		if (!session || typeof session.minutes !== "number" || !Number.isFinite(session.minutes)) continue;
+		const mins = Math.round(session.minutes);
+		if (mins <= 0) continue;
+		const resolvedDate = resolveSessionDate(session, timeZone);
+		if (!resolvedDate) continue;
+		if (resolvedDate >= weekStart && resolvedDate <= weekEnd) {
+			const bucket = dayByDate.get(resolvedDate);
+			if (bucket) {
+				bucket.minutes += mins;
+				bucket.sessionCount += 1;
+			}
+			currentWeekSessions.push(session);
+			totalMinutes += mins;
+		} else if (resolvedDate < weekStart) archivedMinutes += mins;
+	}
+	return {
+		today,
+		weekStart,
+		weekEnd,
+		days,
+		sessions: currentWeekSessions,
+		totalMinutes,
+		sessionCount: currentWeekSessions.length,
+		archivedMinutes
+	};
+}
+/**
+* Formats a Monday–Sunday date range concisely (e.g. "7–13 Dec", "28 Sep – 4 Oct",
+* or "28 Dec 2026 – 3 Jan 2027").
+*/
+function formatWeekRange$1(weekStart, weekEnd) {
+	const s = parseISODateParts(weekStart);
+	const e = parseISODateParts(weekEnd);
+	if (!s || !e) return "";
+	const sMon = MONTH_SHORT_NAMES[s.m - 1];
+	const eMon = MONTH_SHORT_NAMES[e.m - 1];
+	if (s.y === e.y && s.m === e.m) return `${s.d}–${e.d} ${sMon}`;
+	if (s.y === e.y) return `${s.d} ${sMon} – ${e.d} ${eMon}`;
+	return `${s.d} ${sMon} ${s.y} – ${e.d} ${eMon} ${e.y}`;
+}
+/**
+* Computes milliseconds until the next local midnight (+100ms cushion) so the app
+* cleanly rolls over when a new day — and especially a new Monday — begins.
+*/
+function msUntilNextLocalMidnight(now = /* @__PURE__ */ new Date()) {
+	const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 100);
+	return Math.max(1e3, next.getTime() - now.getTime());
+}
+// src/utils/scheduleExceptions.ts
+var BLOCKED_KEYS$1 = /* @__PURE__ */ new Set([
+	"__proto__",
+	"constructor",
+	"prototype"
+]);
+var ISO_DAY_TO_KEY = {
+	1: "monday",
+	2: "tuesday",
+	3: "wednesday",
+	4: "thursday",
+	5: "friday",
+	6: "saturday",
+	7: "sunday"
+};
+var DAY_KEY_META = {
+	monday: {
+		shortLabel: "Mon",
+		label: "Monday"
+	},
+	tuesday: {
+		shortLabel: "Tue",
+		label: "Tuesday"
+	},
+	wednesday: {
+		shortLabel: "Wed",
+		label: "Wednesday"
+	},
+	thursday: {
+		shortLabel: "Thu",
+		label: "Thursday"
+	},
+	friday: {
+		shortLabel: "Fri",
+		label: "Friday"
+	},
+	saturday: {
+		shortLabel: "Sat",
+		label: "Saturday"
+	},
+	sunday: {
+		shortLabel: "Sun",
+		label: "Sunday"
+	}
+};
+function isBlockedExceptionKey(key) {
+	return BLOCKED_KEYS$1.has(key);
+}
+function isValidExceptionDate(iso) {
+	if (typeof iso !== "string") return false;
+	const trimmed = iso.trim();
+	if (isBlockedExceptionKey(trimmed)) return false;
+	return parseISODateParts(trimmed) !== null;
+}
+/**
+* Computes the weekday DayKey using pure UTC calendar arithmetic so DST and
+* local timezone offsets never shift a calendar date to the wrong weekday.
+*/
+function getDayKeyForCalendarDate(iso) {
+	if (!isValidExceptionDate(iso)) return "monday";
+	return ISO_DAY_TO_KEY[getISOWeekday(iso.trim())] || "monday";
+}
+/**
+* Loads the effective schedule for an exact calendar date:
+* 1. First checks if an active one-off exception exists for that exact YYYY-MM-DD date.
+* 2. Otherwise falls back to the recurring weekly template for that date's weekday.
+*/
+function resolveScheduleForDate(dateISO, weeklySystem, scheduleExceptions) {
+	const normalizedDate = typeof dateISO === "string" ? dateISO.trim() : "";
+	const hasValidDate = isValidExceptionDate(normalizedDate);
+	const fallbackKey = hasValidDate ? getDayKeyForCalendarDate(normalizedDate) : "monday";
+	if (hasValidDate && scheduleExceptions && !isBlockedExceptionKey(normalizedDate) && Object.prototype.hasOwnProperty.call(scheduleExceptions, normalizedDate)) {
+		const exception = scheduleExceptions[normalizedDate];
+		if (exception && Array.isArray(exception.slots) && exception.slots.length > 0) {
+			const meta = DAY_KEY_META[fallbackKey];
+			return {
+				plan: {
+					...exception,
+					key: fallbackKey,
+					date: normalizedDate,
+					shortLabel: exception.shortLabel || meta.shortLabel,
+					label: exception.label || meta.label
+				},
+				isException: true,
+				exceptionDate: normalizedDate
+			};
+		}
+	}
+	return {
+		plan: weeklySystem[fallbackKey],
+		isException: false
+	};
+}
+/**
+* Applies incoming routine updates while strictly isolating one-off date exceptions
+* (`day.date` present) from the recurring weekly template (`day.date` omitted).
+* Never mutates either input map.
+*/
+function applyRoutineUpdates(weeklySystem, scheduleExceptions, updates) {
+	const nextWeekly = { ...weeklySystem || {} };
+	const nextExceptions = { ...scheduleExceptions || {} };
+	const appliedRecurring = [];
+	const appliedExceptions = [];
+	for (const rawDay of updates) {
+		if (!rawDay || !Array.isArray(rawDay.slots) || rawDay.slots.length === 0) continue;
+		if (rawDay.date !== void 0) {
+			if (!isValidExceptionDate(rawDay.date)) continue;
+			const date = rawDay.date.trim();
+			const key = getDayKeyForCalendarDate(date);
+			const meta = DAY_KEY_META[key];
+			const normalized = {
+				...rawDay,
+				key,
+				date,
+				shortLabel: meta.shortLabel,
+				label: meta.label
+			};
+			nextExceptions[date] = normalized;
+			appliedExceptions.push(normalized);
+			continue;
+		}
+		const cleanRecurring = { ...rawDay };
+		delete cleanRecurring.date;
+		nextWeekly[cleanRecurring.key] = cleanRecurring;
+		appliedRecurring.push(cleanRecurring);
+	}
+	return {
+		customWeeklySystem: nextWeekly,
+		scheduleExceptions: nextExceptions,
+		appliedRecurring,
+		appliedExceptions
+	};
+}
+/**
+* Removes a single one-off date exception without altering the recurring weekly template.
+*/
+function removeDateException(scheduleExceptions, dateISO) {
+	const next = {};
+	if (!scheduleExceptions) return next;
+	const target = dateISO.trim();
+	for (const [k, v] of Object.entries(scheduleExceptions)) {
+		if (isBlockedExceptionKey(k) || k === target) continue;
+		next[k] = v;
+	}
+	return next;
+}
+function getSortedExceptionDates(scheduleExceptions) {
+	if (!scheduleExceptions) return [];
+	return Object.keys(scheduleExceptions).filter((k) => isValidExceptionDate(k) && (scheduleExceptions[k]?.slots?.length ?? 0) > 0).sort((a, b) => a.localeCompare(b));
+}
+function getRoutineProposalKey(day) {
+	return isValidExceptionDate(day.date) ? `date:${day.date.trim()}` : day.key;
+}
+function isRoutineProposalApplied(appliedKeys, day) {
+	if (!appliedKeys || appliedKeys.length === 0) return false;
+	return appliedKeys.includes(getRoutineProposalKey(day));
+}
 // node_modules/@capacitor/core/dist/index.js
 /*! Capacitor: https://capacitorjs.com/ - MIT License */
 var ExceptionCode;
@@ -14473,7 +14801,7 @@ var planNote = (m) => {
 	const slots = days[0].slots.map((s) => `${s.start} ${s.title}`).join("; ");
 	return `${days.map((d) => d.label).join(", ")}. ${days[0].label}: ${slots}`.slice(0, 2e3);
 };
-var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sessions, setSessions, activeId, setActiveId, memory, setMemory, examContext, onApplyRoutineDays, onApplyExamPlan, onResetRoutine, onNotify }) => {
+var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, scheduleExceptions, customDayKeys, sessions, setSessions, activeId, setActiveId, memory, setMemory, examContext, onApplyRoutineDays, onApplyExamPlan, onResetRoutine, onNotify }) => {
 	const [sendingId, setSendingId] = (0, import_react.useState)("");
 	const messages = sessions.find((s) => s.id === activeId)?.messages || [];
 	const updateChat = (id, change, create = false) => {
@@ -14853,7 +15181,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 		onApplyRoutineDays(days);
 		setMessages((prev) => prev.map((m) => {
 			if (m.id !== messageId) return m;
-			const merged = /* @__PURE__ */ new Set([...m.appliedDays || [], ...days.map((d) => d.key)]);
+			const merged = /* @__PURE__ */ new Set([...m.appliedDays || [], ...days.map((d) => getRoutineProposalKey(d))]);
 			return {
 				...m,
 				appliedDays: Array.from(merged)
@@ -15497,7 +15825,13 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 										const proposal = msg.routineProposal;
 										const isExpanded = Boolean(expandedProposals[msg.id]);
 										const appliedSet = new Set(msg.appliedDays || []);
-										const allApplied = proposal.days.every((d) => appliedSet.has(d.key));
+										const allApplied = proposal.days.every((d) => isRoutineProposalApplied(msg.appliedDays, d));
+										const formatProposalDate = (iso) => (/* @__PURE__ */ new Date(`${iso}T12:00:00Z`)).toLocaleDateString("en-IN", {
+											day: "numeric",
+											month: "short",
+											year: "numeric",
+											timeZone: "UTC"
+										});
 										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "routine-proposal-card",
 											children: [
@@ -15522,8 +15856,10 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 													className: "routine-proposal-days",
 													children: proposal.days.map((day) => {
-														const isApplied = appliedSet.has(day.key);
-														const currentDay = currentWeeklySystem[day.key];
+														const proposalKey = getRoutineProposalKey(day);
+														const isOneOff = isValidExceptionDate(day.date);
+														const isApplied = appliedSet.has(proposalKey);
+														const currentDay = isOneOff && day.date && scheduleExceptions?.[day.date] ? scheduleExceptions[day.date] : currentWeeklySystem[day.key];
 														const curSlots = currentDay?.slots.length ?? 0;
 														const curTarget = currentDay?.selfStudyTarget || "—";
 														return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -15533,7 +15869,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 																	className: "routine-proposal-day-top",
 																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 																		className: "routine-proposal-day-name",
-																		children: day.label
+																		children: isOneOff && day.date ? `${day.shortLabel}, ${formatProposalDate(day.date)} (One-off only)` : day.label
 																	}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 																		className: "routine-proposal-day-meta",
 																		children: [
@@ -15546,7 +15882,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 																		type: "button",
 																		className: `small-btn routine-proposal-day-apply ${isApplied ? "applied" : ""}`,
 																		onClick: () => handleApplyProposal(msg.id, [day]),
-																		children: isApplied ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { size: 11 }), " Applied"] }) : `Apply ${day.shortLabel}`
+																		children: isApplied ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { size: 11 }), " Applied"] }) : isOneOff && day.date ? `Apply ${formatProposalDate(day.date)}` : `Apply ${day.shortLabel}`
 																	})]
 																}),
 																/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -15599,7 +15935,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 																	}, `${slot.id}-${idx}`))
 																})
 															]
-														}, day.key);
+														}, proposalKey);
 													})
 												}),
 												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -15608,7 +15944,7 @@ var RoutineAssistantChat = ({ todayISO, currentWeeklySystem, customDayKeys, sess
 														type: "button",
 														className: `primary-btn routine-proposal-apply-btn ${allApplied ? "applied" : ""}`,
 														onClick: () => handleApplyProposal(msg.id, proposal.days),
-														children: allApplied ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { size: 14 }), " Applied to routine"] }) : proposal.days.length === 1 ? `Apply ${proposal.days[0].label} routine` : `Apply all ${proposal.days.length} days`
+														children: allApplied ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { size: 14 }), " Applied to routine"] }) : proposal.days.length === 1 && isValidExceptionDate(proposal.days[0].date) ? `Apply for ${formatProposalDate(proposal.days[0].date)} only` : proposal.days.length === 1 ? `Apply ${proposal.days[0].label} routine` : `Apply all ${proposal.days.length} updates`
 													})
 												})
 											]
@@ -16321,6 +16657,7 @@ var createEmptyAppState = () => ({
 	customAlarmSoundLabel: "",
 	examChecklist: {},
 	customWeeklySystem: {},
+	scheduleExceptions: {},
 	examStartDate: "",
 	examName: "",
 	customExams: [],
@@ -16434,53 +16771,75 @@ var VALID_SLOT_CATEGORIES = /* @__PURE__ */ new Set([
 	"error",
 	"prep"
 ]);
+var sanitizeDayPlanObject = (rawPlan, key, date) => {
+	const meta = VALID_DAY_META[key];
+	if (!meta || !isPlainObject(rawPlan) || !Array.isArray(rawPlan.slots)) return null;
+	const slots = [];
+	const usedIds = /* @__PURE__ */ new Set();
+	for (let i = 0; i < rawPlan.slots.length && slots.length < 30; i++) {
+		const s = rawPlan.slots[i];
+		if (!isPlainObject(s)) continue;
+		const start = typeof s.start === "string" ? s.start.trim().slice(0, 32) : "";
+		const title = typeof s.title === "string" ? s.title.trim().slice(0, 180) : "";
+		if (!start || !title) continue;
+		const end = typeof s.end === "string" ? s.end.trim().slice(0, 32) : "";
+		const slotMeta = typeof s.meta === "string" && s.meta.trim() ? s.meta.trim().slice(0, 100) : "Scheduled";
+		const rawCat = typeof s.category === "string" ? s.category.trim().toLowerCase() : "";
+		const category = VALID_SLOT_CATEGORIES.has(rawCat) ? rawCat : "study";
+		const baseId = typeof s.id === "string" && s.id.trim() ? s.id.trim().slice(0, 48) : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
+		let id = baseId;
+		let suffix = 2;
+		while (usedIds.has(id)) id = `${baseId.slice(0, 42)}-${suffix++}`;
+		usedIds.add(id);
+		slots.push({
+			id,
+			start,
+			...end ? { end } : {},
+			title,
+			meta: slotMeta,
+			category
+		});
+	}
+	if (slots.length === 0) return null;
+	const specialRuleTitle = typeof rawPlan.specialRuleTitle === "string" && rawPlan.specialRuleTitle.trim() ? rawPlan.specialRuleTitle.trim().slice(0, 100) : void 0;
+	return {
+		key,
+		...date ? { date } : {},
+		shortLabel: meta.shortLabel,
+		label: meta.label,
+		subtitle: typeof rawPlan.subtitle === "string" && rawPlan.subtitle.trim() ? rawPlan.subtitle.trim().slice(0, 80) : date ? "One-off Schedule" : "Custom Study Day",
+		primaryFocus: typeof rawPlan.primaryFocus === "string" && rawPlan.primaryFocus.trim() ? rawPlan.primaryFocus.trim().slice(0, 160) : "Balanced Study Plan",
+		selfStudyTarget: typeof rawPlan.selfStudyTarget === "string" && rawPlan.selfStudyTarget.trim() ? rawPlan.selfStudyTarget.trim().slice(0, 40) : "4–5 h",
+		...specialRuleTitle ? { specialRuleTitle } : {},
+		specialRuleText: typeof rawPlan.specialRuleText === "string" && rawPlan.specialRuleText.trim() ? rawPlan.specialRuleText.trim().slice(0, 240) : date ? "Applies to this date only." : "Follow blocks steadily with short breaks.",
+		tuitionSummary: typeof rawPlan.tuitionSummary === "string" && rawPlan.tuitionSummary.trim() ? rawPlan.tuitionSummary.trim().slice(0, 160) : "As scheduled",
+		slots
+	};
+};
 var sanitizeCustomWeeklySystem = (raw) => {
 	if (!isPlainObject(raw)) return {};
 	const result = {};
 	for (const [rawKey, rawPlan] of Object.entries(raw)) {
 		const key = rawKey.trim().toLowerCase();
-		const meta = VALID_DAY_META[key];
-		if (!meta || !isPlainObject(rawPlan) || !Array.isArray(rawPlan.slots)) continue;
-		const slots = [];
-		const usedIds = /* @__PURE__ */ new Set();
-		for (let i = 0; i < rawPlan.slots.length && slots.length < 30; i++) {
-			const s = rawPlan.slots[i];
-			if (!isPlainObject(s)) continue;
-			const start = typeof s.start === "string" ? s.start.trim().slice(0, 32) : "";
-			const title = typeof s.title === "string" ? s.title.trim().slice(0, 180) : "";
-			if (!start || !title) continue;
-			const end = typeof s.end === "string" ? s.end.trim().slice(0, 32) : "";
-			const slotMeta = typeof s.meta === "string" && s.meta.trim() ? s.meta.trim().slice(0, 100) : "Scheduled";
-			const rawCat = typeof s.category === "string" ? s.category.trim().toLowerCase() : "";
-			const category = VALID_SLOT_CATEGORIES.has(rawCat) ? rawCat : "study";
-			const baseId = typeof s.id === "string" && s.id.trim() ? s.id.trim().slice(0, 48) : `${key.slice(0, 3)}-ai-${slots.length + 1}`;
-			let id = baseId;
-			let suffix = 2;
-			while (usedIds.has(id)) id = `${baseId.slice(0, 42)}-${suffix++}`;
-			usedIds.add(id);
-			slots.push({
-				id,
-				start,
-				...end ? { end } : {},
-				title,
-				meta: slotMeta,
-				category
-			});
+		if (!VALID_DAY_META[key]) continue;
+		const plan = sanitizeDayPlanObject(rawPlan, key);
+		if (plan) result[key] = plan;
+	}
+	return result;
+};
+var sanitizeScheduleExceptions = (raw) => {
+	if (!isPlainObject(raw)) return {};
+	const result = {};
+	let count = 0;
+	for (const [rawDate, rawPlan] of Object.entries(raw)) {
+		if (count >= 120) break;
+		const date = rawDate.trim();
+		if (!isValidExceptionDate(date)) continue;
+		const plan = sanitizeDayPlanObject(rawPlan, getDayKeyForCalendarDate(date), date);
+		if (plan) {
+			result[date] = plan;
+			count += 1;
 		}
-		if (slots.length === 0) continue;
-		const specialRuleTitle = typeof rawPlan.specialRuleTitle === "string" && rawPlan.specialRuleTitle.trim() ? rawPlan.specialRuleTitle.trim().slice(0, 100) : void 0;
-		result[key] = {
-			key,
-			shortLabel: meta.shortLabel,
-			label: meta.label,
-			subtitle: typeof rawPlan.subtitle === "string" && rawPlan.subtitle.trim() ? rawPlan.subtitle.trim().slice(0, 80) : "Custom Study Day",
-			primaryFocus: typeof rawPlan.primaryFocus === "string" && rawPlan.primaryFocus.trim() ? rawPlan.primaryFocus.trim().slice(0, 160) : "Balanced Study Plan",
-			selfStudyTarget: typeof rawPlan.selfStudyTarget === "string" && rawPlan.selfStudyTarget.trim() ? rawPlan.selfStudyTarget.trim().slice(0, 40) : "4–5 h",
-			...specialRuleTitle ? { specialRuleTitle } : {},
-			specialRuleText: typeof rawPlan.specialRuleText === "string" && rawPlan.specialRuleText.trim() ? rawPlan.specialRuleText.trim().slice(0, 240) : "Follow blocks steadily with short breaks.",
-			tuitionSummary: typeof rawPlan.tuitionSummary === "string" && rawPlan.tuitionSummary.trim() ? rawPlan.tuitionSummary.trim().slice(0, 160) : "As scheduled",
-			slots
-		};
 	}
 	return result;
 };
@@ -16559,7 +16918,7 @@ var sanitizeSecondaryExams = (raw) => {
 };
 var isRecognizedAppPayload = (raw) => {
 	if (!isPlainObject(raw)) return false;
-	return "tasks" in raw || "sessions" in raw || "routineChecks" in raw || "reminderTime" in raw || "examChecklist" in raw || "customWeeklySystem" in raw || "examStartDate" in raw || "customExams" in raw || "secondaryExams" in raw;
+	return "tasks" in raw || "sessions" in raw || "routineChecks" in raw || "reminderTime" in raw || "examChecklist" in raw || "customWeeklySystem" in raw || "scheduleExceptions" in raw || "examStartDate" in raw || "customExams" in raw || "secondaryExams" in raw;
 };
 var normalizeAppState = (raw) => {
 	if (!isRecognizedAppPayload(raw)) return null;
@@ -16583,6 +16942,7 @@ var normalizeAppState = (raw) => {
 		customAlarmSoundLabel,
 		examChecklist: sanitizeExamChecklist(raw.examChecklist),
 		customWeeklySystem: sanitizeCustomWeeklySystem(raw.customWeeklySystem),
+		scheduleExceptions: sanitizeScheduleExceptions(raw.scheduleExceptions),
 		examStartDate: typeof raw.examStartDate === "string" && isValidISODate(raw.examStartDate.trim()) ? raw.examStartDate.trim() : "",
 		examName: typeof raw.examName === "string" ? raw.examName.trim().slice(0, 60) : "",
 		customExams: sanitizeCustomExams(raw.customExams),
@@ -16601,6 +16961,7 @@ var hasMeaningfulAppData = (state) => {
 	if (state.customPhases && state.customPhases.length > 0) return true;
 	if (state.secondaryExams && state.secondaryExams.length > 0) return true;
 	if (state.customWeeklySystem && Object.keys(state.customWeeklySystem).length > 0) return true;
+	if (state.scheduleExceptions && Object.keys(state.scheduleExceptions).length > 0) return true;
 	for (const dayChecks of Object.values(state.routineChecks)) if (dayChecks && Object.values(dayChecks).some(Boolean)) return true;
 	if (state.examChecklist && Object.values(state.examChecklist).some(Boolean)) return true;
 	return false;
@@ -16798,6 +17159,10 @@ var mergeAppStates = (base, extra) => {
 		customWeeklySystem: {
 			...base.customWeeklySystem || {},
 			...extra.customWeeklySystem || {}
+		},
+		scheduleExceptions: {
+			...base.scheduleExceptions || {},
+			...extra.scheduleExceptions || {}
 		},
 		examStartDate: extra.examStartDate || base.examStartDate || "",
 		examName: extra.examName || base.examName || "",
@@ -17031,11 +17396,7 @@ var todayISO = () => {
 	const d = /* @__PURE__ */ new Date();
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-var addDays = (iso, n) => {
-	const d = /* @__PURE__ */ new Date(`${iso}T12:00:00`);
-	d.setDate(d.getDate() + n);
-	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+var addDays = (iso, n) => shiftCalendarDate(iso, n);
 var fmtDate = (iso) => (/* @__PURE__ */ new Date(`${iso}T12:00:00`)).toLocaleDateString("en-IN", {
 	day: "2-digit",
 	month: "short",
@@ -17112,11 +17473,7 @@ var WEEKDAY_HEADERS = [
 var getDayKeyForISO = (iso) => {
 	return DAY_INDEX_MAP[(/* @__PURE__ */ new Date(`${iso}T12:00:00`)).getDay()];
 };
-var getWeekDates = (anchorISO) => {
-	const day = (/* @__PURE__ */ new Date(`${anchorISO}T12:00:00`)).getDay();
-	const mondayISO = addDays(anchorISO, day === 0 ? -6 : 1 - day);
-	return Array.from({ length: 7 }, (_, i) => addDays(mondayISO, i));
-};
+var getWeekDates = (anchorISO) => getWeekBounds(anchorISO).dates;
 var getMonthGridDates = (anchorISO) => {
 	const d = /* @__PURE__ */ new Date(`${anchorISO}T12:00:00`);
 	const year = d.getFullYear();
@@ -17340,31 +17697,21 @@ function TimerWheelColumn({ label, value, max, active, onChange }) {
 		})]
 	});
 }
-function WeekBars({ sessions }) {
-	const labels = [
-		"S",
-		"M",
-		"T",
-		"W",
-		"T",
-		"F",
-		"S"
-	];
-	const today = todayISO();
-	const dates = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
-	const vals = dates.map((d) => sessions.filter((s) => s.date === d).reduce((a, s) => a + s.minutes, 0));
-	const max = Math.max(60, ...vals);
+function WeekBars({ summary }) {
+	const max = Math.max(60, ...summary.days.map((d) => d.minutes));
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		className: "week-bars",
-		children: dates.map((d, i) => {
-			const dayIndex = (/* @__PURE__ */ new Date(`${d}T12:00:00`)).getDay();
-			const barHeight = Math.max(3, vals[i] / max * 96);
+		role: "group",
+		"aria-label": `Weekly study time, Monday ${summary.weekStart} to Sunday ${summary.weekEnd}: ${minsText(summary.totalMinutes)} total`,
+		children: summary.days.map((day) => {
+			const barHeight = Math.max(3, day.minutes / max * 96);
 			return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: `week-bar-wrap ${d === today ? "today" : ""}`,
+				className: `week-bar-wrap ${day.isToday ? "today" : ""}`,
+				title: `${day.shortName} ${day.date}: ${day.minutes > 0 ? minsText(day.minutes) : "0h 0m"}`,
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "week-val",
-						children: vals[i] ? minsText(vals[i]) : ""
+						children: day.minutes ? minsText(day.minutes) : ""
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "week-bar",
@@ -17372,10 +17719,10 @@ function WeekBars({ sessions }) {
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "week-label",
-						children: labels[dayIndex]
+						children: day.label
 					})
 				]
-			}, d);
+			}, day.date);
 		})
 	});
 }
@@ -17746,11 +18093,52 @@ function App() {
 	}, [state.customWeeklySystem]);
 	const customRoutineDayKeys = (0, import_react.useMemo)(() => Object.keys(state.customWeeklySystem || {}).filter((key) => (state.customWeeklySystem?.[key]?.slots?.length ?? 0) > 0), [state.customWeeklySystem]);
 	const hasAnyRoutine = customRoutineDayKeys.length > 0;
-	const today = todayISO();
-	const todayDayKey = getTodayDayKey();
-	const todayDayPlan = effectiveWeeklySystem[todayDayKey];
+	const [today, setToday] = (0, import_react.useState)(todayISO);
+	(0, import_react.useEffect)(() => {
+		let timerId = null;
+		const syncToday = () => {
+			const next = todayISO();
+			setToday((prev) => prev === next ? prev : next);
+		};
+		const scheduleMidnightCheck = () => {
+			if (timerId !== null) window.clearTimeout(timerId);
+			timerId = window.setTimeout(() => {
+				syncToday();
+				scheduleMidnightCheck();
+			}, msUntilNextLocalMidnight());
+		};
+		const handleVisibilityOrFocus = () => {
+			if (document.visibilityState === "visible") {
+				syncToday();
+				scheduleMidnightCheck();
+			}
+		};
+		scheduleMidnightCheck();
+		document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+		window.addEventListener("focus", handleVisibilityOrFocus);
+		return () => {
+			if (timerId !== null) window.clearTimeout(timerId);
+			document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+			window.removeEventListener("focus", handleVisibilityOrFocus);
+		};
+	}, []);
+	const todayDayKey = getDayKeyForISO(today);
+	const todayResolved = (0, import_react.useMemo)(() => resolveScheduleForDate(today, effectiveWeeklySystem, state.scheduleExceptions), [
+		today,
+		effectiveWeeklySystem,
+		state.scheduleExceptions
+	]);
+	const todayDayPlan = todayResolved.plan;
+	const todayIsException = todayResolved.isException;
 	const activeDayKey = getDayKeyForISO(selectedDate);
-	const activeDayPlan = effectiveWeeklySystem[activeDayKey];
+	const activeResolved = (0, import_react.useMemo)(() => resolveScheduleForDate(selectedDate, effectiveWeeklySystem, state.scheduleExceptions), [
+		selectedDate,
+		effectiveWeeklySystem,
+		state.scheduleExceptions
+	]);
+	const activeDayPlan = activeResolved.plan;
+	const activeIsException = activeResolved.isException;
+	const sortedExceptionDates = (0, import_react.useMemo)(() => getSortedExceptionDates(state.scheduleExceptions), [state.scheduleExceptions]);
 	const selectedDayChecks = state.routineChecks[`${selectedDate}:${activeDayKey}`] || {};
 	const todayChecks = state.routineChecks[`${today}:${todayDayKey}`] || {};
 	const toggleRoutineSlot = (dateISO, dayKey, slotId) => {
@@ -17806,15 +18194,26 @@ function App() {
 	};
 	const applyRoutineDays = (0, import_react.useCallback)((days) => {
 		if (days.length === 0) return;
+		const { appliedRecurring, appliedExceptions } = applyRoutineUpdates(void 0, void 0, days);
+		if (appliedRecurring.length === 0 && appliedExceptions.length === 0) return;
 		setState((prev) => {
-			const nextCustom = { ...prev.customWeeklySystem || {} };
-			for (const day of days) nextCustom[day.key] = day;
+			const merged = applyRoutineUpdates(prev.customWeeklySystem, prev.scheduleExceptions, days);
 			return {
 				...prev,
-				customWeeklySystem: nextCustom
+				customWeeklySystem: merged.customWeeklySystem,
+				scheduleExceptions: merged.scheduleExceptions
 			};
 		});
-		showToast(days.length === 1 ? `${days[0].label} routine updated` : `Updated routine for ${days.length} days`);
+		if (appliedExceptions.length > 0 && appliedRecurring.length === 0) showToast(appliedExceptions.length === 1 && appliedExceptions[0].date ? `One-off schedule saved for ${fmtDate(appliedExceptions[0].date)} (${appliedExceptions[0].label} routine unchanged)` : `Saved ${appliedExceptions.length} one-off date exceptions`);
+		else if (appliedExceptions.length > 0 && appliedRecurring.length > 0) showToast(`Updated ${appliedRecurring.length} weekly day${appliedRecurring.length === 1 ? "" : "s"} and ${appliedExceptions.length} one-off date${appliedExceptions.length === 1 ? "" : "s"}`);
+		else showToast(appliedRecurring.length === 1 ? `${appliedRecurring[0].label} routine updated` : `Updated routine for ${appliedRecurring.length} days`);
+	}, [showToast]);
+	const removeScheduleException = (0, import_react.useCallback)((dateISO) => {
+		setState((prev) => ({
+			...prev,
+			scheduleExceptions: removeDateException(prev.scheduleExceptions, dateISO)
+		}));
+		showToast(`Exception removed for ${fmtDate(dateISO)} — reverted to weekly routine`);
 	}, [showToast]);
 	const resetRoutineToDefault = (0, import_react.useCallback)(() => {
 		setState((prev) => ({
@@ -17825,7 +18224,7 @@ function App() {
 	}, [showToast]);
 	const getDayProgress = (0, import_react.useCallback)((iso) => {
 		const dk = getDayKeyForISO(iso);
-		const plan = effectiveWeeklySystem[dk];
+		const { plan, isException } = resolveScheduleForDate(iso, effectiveWeeklySystem, state.scheduleExceptions);
 		const checks = state.routineChecks[`${iso}:${dk}`] || {};
 		const routineDone = plan.slots.filter((s) => checks[s.id]).length;
 		const routineTotal = plan.slots.length;
@@ -17841,10 +18240,12 @@ function App() {
 			extraTotal,
 			done,
 			total,
-			percent: total ? Math.round(done / total * 100) : 0
+			percent: total ? Math.round(done / total * 100) : 0,
+			isException
 		};
 	}, [
 		effectiveWeeklySystem,
+		state.scheduleExceptions,
 		state.routineChecks,
 		state.tasks
 	]);
@@ -18537,15 +18938,17 @@ function App() {
 					tasks: nextTasks
 				};
 			}
-			const nextWeekly = { ...prev.customWeeklySystem || {} };
-			for (const day of proposal.days) nextWeekly[day.key] = day;
+			const routineMerged = applyRoutineUpdates(prev.customWeeklySystem, prev.scheduleExceptions, proposal.days);
 			return {
 				...prev,
 				examName: proposal.examName,
 				examStartDate: proposal.examStartDate,
 				customExams: proposal.exams,
 				...proposal.phases.length > 0 ? { customPhases: proposal.phases } : {},
-				...proposal.days.length > 0 ? { customWeeklySystem: nextWeekly } : {},
+				...proposal.days.length > 0 ? {
+					customWeeklySystem: routineMerged.customWeeklySystem,
+					scheduleExceptions: routineMerged.scheduleExceptions
+				} : {},
 				tasks: nextTasks
 			};
 		});
@@ -18605,13 +19008,11 @@ function App() {
 		showToast("Exam schedule cleared");
 	}, [showToast]);
 	const currentExam = (0, import_react.useMemo)(() => effectiveExams.length > 0 ? effectiveExams.find((x) => x.date >= today) || effectiveExams[effectiveExams.length - 1] : null, [effectiveExams, today]);
-	const weekSessions = (0, import_react.useMemo)(() => {
-		const start = addDays(today, -6);
-		return state.sessions.filter((s) => s.date >= start && s.date <= today);
-	}, [state.sessions, today]);
-	const weekMinutes = weekSessions.reduce((a, s) => a + s.minutes, 0);
+	const weeklySummary = (0, import_react.useMemo)(() => getWeeklyStudySummary(state.sessions, today), [state.sessions, today]);
+	const weekRangeLabel = (0, import_react.useMemo)(() => formatWeekRange$1(weeklySummary.weekStart, weeklySummary.weekEnd), [weeklySummary.weekStart, weeklySummary.weekEnd]);
+	const weekMinutes = weeklySummary.totalMinutes;
 	const totalMinutes = state.sessions.reduce((a, s) => a + s.minutes, 0);
-	const todaysFocusMinutes = state.sessions.filter((s) => s.date === today).reduce((a, s) => a + s.minutes, 0);
+	const todaysFocusMinutes = (0, import_react.useMemo)(() => state.sessions.filter((s) => resolveSessionDate(s) === today).reduce((a, s) => a + s.minutes, 0), [state.sessions, today]);
 	const todayRoutineDone = todayDayPlan.slots.filter((s) => todayChecks[s.id]).length;
 	const todayRoutineTotal = todayDayPlan.slots.length;
 	const todayRoutineRate = todayRoutineTotal ? Math.round(todayRoutineDone / todayRoutineTotal * 100) : 0;
@@ -18627,8 +19028,8 @@ function App() {
 			let routineDone = 0;
 			let routineTotal = 0;
 			for (const key of routineKeys) {
-				const [, dayKeyRaw] = key.split(":");
-				const plan = effectiveWeeklySystem[dayKeyRaw];
+				const [dateISO, dayKeyRaw] = key.split(":");
+				const plan = dateISO ? resolveScheduleForDate(dateISO, effectiveWeeklySystem, state.scheduleExceptions).plan : effectiveWeeklySystem[dayKeyRaw];
 				if (!plan) continue;
 				const checks = state.routineChecks[key] || {};
 				for (const slot of plan.slots) if (getSlotSubjects(slot).includes(subj)) {
@@ -18651,6 +19052,7 @@ function App() {
 		});
 	}, [
 		effectiveWeeklySystem,
+		state.scheduleExceptions,
 		state.tasks,
 		state.routineChecks,
 		state.sessions,
@@ -18994,7 +19396,7 @@ function App() {
 								{
 									label: "This week",
 									value: minsText(weekMinutes),
-									note: "Focus time recorded"
+									note: `Mon–Sun · ${weekRangeLabel}`
 								},
 								{
 									label: "Today’s focus",
@@ -19042,11 +19444,11 @@ function App() {
 									className: "block",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "block-head",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Today’s schedule" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: todayDayPlan.slots.length > 0 ? `${todayDayPlan.subtitle} (${todayDayPlan.selfStudyTarget})` : "No routine created yet" })] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Today’s schedule" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: todayDayPlan.slots.length > 0 ? `${todayIsException ? "One-off schedule · " : ""}${todayDayPlan.subtitle} (${todayDayPlan.selfStudyTarget})` : "No routine created yet" })] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
 											className: "link",
 											onClick: () => {
-												if (!hasAnyRoutine) {
+												if (!hasAnyRoutine && !todayIsException) {
 													navigate("chat");
 													return;
 												}
@@ -19054,7 +19456,7 @@ function App() {
 												setCalendarAnchor(today);
 												navigate("planner");
 											},
-											children: hasAnyRoutine ? "Manage plan" : "Ask AI"
+											children: hasAnyRoutine || todayIsException ? "Manage plan" : "Ask AI"
 										})]
 									}), todayDayPlan.slots.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "empty",
@@ -19075,13 +19477,13 @@ function App() {
 									className: "block",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "block-head",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Last 7 days" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Last 7 days" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: ["Mon–Sun · ", weekRangeLabel] })] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
 											className: "link",
 											onClick: () => navigate("analytics"),
 											children: "Full progress"
 										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WeekBars, { sessions: weekSessions })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WeekBars, { summary: weeklySummary })]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "block",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -19173,10 +19575,11 @@ function App() {
 											const isSelected = iso === selectedDate;
 											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 												type: "button",
-												className: `cal-day ${inMonth ? "" : "outside"} ${iso === today ? "today" : ""} ${isSelected ? "selected" : ""}`,
+												className: `cal-day ${inMonth ? "" : "outside"} ${iso === today ? "today" : ""} ${isSelected ? "selected" : ""} ${prog.isException ? "has-exception" : ""}`,
 												style: getToneVars(prog.percent),
 												"aria-pressed": isSelected,
-												"aria-label": `${fmtDate(iso)}, ${prog.percent}% done`,
+												"aria-label": `${fmtDate(iso)}, ${prog.percent}% done${prog.isException ? ", one-off exception" : ""}`,
+												title: prog.isException ? `One-off schedule exception for ${fmtDate(iso)}` : void 0,
 												onClick: () => {
 													setSelectedDate(iso);
 													if (!inMonth) setCalendarAnchor(iso);
@@ -19229,10 +19632,18 @@ function App() {
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { width: `${selectedDayProgress.percent}%` } })
 										})]
 									}),
-									activeDayPlan.specialRuleTitle && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									activeIsException ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "notice notice-with-action",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: activeDayPlan.specialRuleTitle ? `${activeDayPlan.specialRuleTitle} — One-off (${fmtDate(selectedDate)})` : `One-off schedule for ${fmtDate(selectedDate)}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: activeDayPlan.specialRuleText || `Applies to ${fmtDate(selectedDate)} only. Your recurring ${activeDayPlan.label} routine is unchanged.` })] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "btn small",
+											onClick: () => removeScheduleException(selectedDate),
+											children: "Remove exception"
+										})]
+									}) : activeDayPlan.specialRuleTitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "notice",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: activeDayPlan.specialRuleTitle }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: activeDayPlan.specialRuleText })]
-									}),
+									}) : null,
 									activeDayPlan.slots.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "empty",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
@@ -19368,6 +19779,49 @@ function App() {
 										onClick: () => navigate("chat"),
 										children: "Ask AI to generate schedule"
 									})]
+								})]
+							}),
+							sortedExceptionDates.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "block",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "block-head",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "One-off date exceptions" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Apply only to the listed calendar date. Your recurring weekly template stays unchanged." })] })
+								}), sortedExceptionDates.map((dateISO) => {
+									const ex = state.scheduleExceptions?.[dateISO];
+									if (!ex) return null;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "exam-row",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "row-title",
+												children: fmtDate(dateISO)
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "row-meta",
+												children: ex.label
+											})] }),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "row-title",
+												children: ex.subtitle
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "row-meta",
+												children: [
+													ex.slots.length,
+													" block",
+													ex.slots.length === 1 ? "" : "s",
+													" · ",
+													ex.selfStudyTarget,
+													" self-study"
+												]
+											})] }),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												className: "btn small",
+												"aria-label": `Remove exception for ${fmtDate(dateISO)}`,
+												onClick: () => removeScheduleException(dateISO),
+												children: "Remove"
+											})
+										]
+									}, dateISO);
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -19775,7 +20229,7 @@ function App() {
 								{
 									label: "This week",
 									value: minsText(weekMinutes),
-									note: "Last 7 days"
+									note: `Mon–Sun · ${weekRangeLabel}`
 								},
 								{
 									label: "Today’s routine",
@@ -19819,8 +20273,12 @@ function App() {
 									className: "block",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										className: "block-head",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Study time, last 7 days" })
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WeekBars, { sessions: weekSessions })]
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Study time, last 7 days" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+											"Mon–Sun · ",
+											weekRangeLabel,
+											weeklySummary.archivedMinutes > 0 ? ` · ${minsText(weeklySummary.archivedMinutes)} archived earlier` : ""
+										] })] })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WeekBars, { summary: weeklySummary })]
 								})]
 							})
 						]
@@ -19847,6 +20305,7 @@ function App() {
 						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RoutineAssistantChat, {
 							todayISO: today,
 							currentWeeklySystem: effectiveWeeklySystem,
+							scheduleExceptions: state.scheduleExceptions,
 							customDayKeys: customRoutineDayKeys,
 							sessions,
 							setSessions,
