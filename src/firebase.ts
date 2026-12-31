@@ -3,7 +3,11 @@ import { SocialLogin } from '@capgo/capacitor-social-login';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
   getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
   signInWithCredential,
   signInWithPopup,
   signOut,
@@ -15,7 +19,12 @@ import {
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { classifyCloudErrorMessage, isQuotaExceededError } from './utils/authErrors';
+import {
+  classifyCloudError,
+  classifyCloudErrorMessage,
+  isQuotaExceededError,
+  isValidGoogleWebClientId,
+} from './utils/authErrors';
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
@@ -27,7 +36,19 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 // Always target the explicitly provisioned named Firestore database.
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+// Explicitly persist Firebase Auth sessions across app restarts on Capacitor Android WebView and web.
+function createPersistentAuth() {
+  try {
+    return initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
+export const auth = createPersistentAuth();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -107,40 +128,65 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-let nativeGoogleInitialized = false;
+let nativeGoogleInitPromise: Promise<void> | null = null;
 
 async function ensureNativeGoogleInit(): Promise<void> {
-  if (nativeGoogleInitialized) return;
   if (!GOOGLE_WEB_CLIENT_ID) {
     throw new Error('MISSING_WEB_CLIENT_ID: Google OAuth web client ID is missing.');
   }
-  await SocialLogin.initialize({
-    google: {
-      webClientId: GOOGLE_WEB_CLIENT_ID,
-      mode: 'online',
-      skipAuthOnlyAuthorizationAfterSignIn: true,
-    },
-  });
-  nativeGoogleInitialized = true;
+  if (!isValidGoogleWebClientId(GOOGLE_WEB_CLIENT_ID)) {
+    throw new Error('INVALID_WEB_CLIENT_ID: Google OAuth web client ID format is invalid.');
+  }
+  if (!nativeGoogleInitPromise) {
+    nativeGoogleInitPromise = SocialLogin.initialize({
+      google: {
+        webClientId: GOOGLE_WEB_CLIENT_ID,
+        mode: 'online',
+        skipAuthOnlyAuthorizationAfterSignIn: true,
+      },
+    }).catch((err) => {
+      nativeGoogleInitPromise = null;
+      throw err;
+    });
+  }
+  await nativeGoogleInitPromise;
 }
 
 export async function signInWithGoogle(): Promise<User> {
   if (Capacitor.isNativePlatform()) {
-    await ensureNativeGoogleInit();
-    const res = await SocialLogin.login({
-      provider: 'google',
-      options: {
-        style: 'standard',
-        filterByAuthorizedAccounts: false,
-      },
-    });
-    const result = res.result;
-    if (result.responseType !== 'online' || !result.idToken) {
-      throw new Error('Google Sign-In did not return a valid ID token.');
+    try {
+      await ensureNativeGoogleInit();
+      const res = await SocialLogin.login({
+        provider: 'google',
+        options: {
+          style: 'standard',
+          filterByAuthorizedAccounts: false,
+        },
+      });
+      const result = res.result;
+      if (result.responseType !== 'online' || !result.idToken) {
+        throw new Error('Google Sign-In did not return a valid ID token.');
+      }
+      const credential = GoogleAuthProvider.credential(result.idToken);
+      const userCred = await signInWithCredential(auth, credential);
+      return userCred.user;
+    } catch (error) {
+      const classified = classifyCloudError(error, true);
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : 'none';
+      const msg = error instanceof Error ? error.message : String(error);
+      // Safe diagnostic log (never logs tokens, email, or credentials).
+      console.warn('[StudyOrbit Auth] Native Google Sign-In failed', {
+        platform: Capacitor.getPlatform(),
+        kind: classified.kind,
+        code,
+        clientIdSuffix: GOOGLE_WEB_CLIENT_ID ? GOOGLE_WEB_CLIENT_ID.slice(-28) : 'missing',
+        message: msg.slice(0, 300),
+      });
+      throw error;
     }
-    const credential = GoogleAuthProvider.credential(result.idToken);
-    const userCred = await signInWithCredential(auth, credential);
-    return userCred.user;
   }
 
   const credential = await signInWithPopup(auth, googleProvider);

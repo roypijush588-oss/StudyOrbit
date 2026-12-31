@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
@@ -25,6 +25,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
+  const signInInFlightRef = useRef(false);
 
   useEffect(() => {
     void testConnection();
@@ -38,6 +39,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const clearAuthError = useCallback(() => setAuthError(''), []);
 
   const signIn = useCallback(async (): Promise<User | null> => {
+    if (signInInFlightRef.current) return null;
+    signInInFlightRef.current = true;
     setSigningIn(true);
     setAuthError('');
     try {
@@ -47,6 +50,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       setAuthError(formatCloudErrorMessage(error));
       return null;
     } finally {
+      signInInFlightRef.current = false;
       setSigningIn(false);
     }
   }, []);
