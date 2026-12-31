@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import { verifyFirebaseToken } from './auth.js';
 
 export type DayKey =
   | 'monday'
@@ -176,9 +177,13 @@ function rateLimitAi(req: Request, res: Response, next: NextFunction): void {
     next();
     return;
   }
+  if (withinRateLimit(req.ip || req.socket.remoteAddress || 'unknown', res)) next();
+}
+
+// Counts one request against a key, and answers 429 when it is over the limit.
+function withinRateLimit(id: string, res: Response): boolean {
   const now = Date.now();
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  let bucket = rateBuckets.get(ip);
+  let bucket = rateBuckets.get(id);
   if (!bucket || bucket.resetAt <= now) {
     if (rateBuckets.size >= 5000) {
       for (const [key, value] of rateBuckets) {
@@ -186,15 +191,34 @@ function rateLimitAi(req: Request, res: Response, next: NextFunction): void {
       }
     }
     bucket = { count: 0, resetAt: now + RATE_WINDOW_MS };
-    rateBuckets.set(ip, bucket);
+    rateBuckets.set(id, bucket);
   }
   bucket.count += 1;
   if (bucket.count > RATE_LIMIT_PER_MINUTE) {
     res.setHeader('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
     res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    return false;
+  }
+  return true;
+}
+
+// The AI routes spend the owner's Gemini quota, so they need a signed-in student.
+async function requireUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (req.method !== 'POST') {
+    next();
     return;
   }
-  next();
+  const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+  const verify: typeof verifyFirebaseToken = req.app.locals.verifyToken || verifyFirebaseToken;
+  let uid: string;
+  try {
+    if (!token) throw new Error('No token');
+    uid = await verify(token);
+  } catch {
+    res.status(401).json({ error: 'Please sign in with Google to use the AI.' });
+    return;
+  }
+  if (withinRateLimit(`user:${uid}`, res)) next();
 }
 
 const PRIMARY_FALLBACK_TIMEOUT_MS = 15_000;
@@ -970,7 +994,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     if (isApprovedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
   }
 
@@ -993,7 +1017,7 @@ app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
 });
 
 // Runs before body parsing so rejected requests never cost a large upload parse.
-app.use('/api/ai', rateLimitAi);
+app.use('/api/ai', rateLimitAi, requireUser);
 
 // Avoid hanging if a serverless runtime (such as Vercel) already parsed req.body.
 app.use((req: Request, res: Response, next: NextFunction) => {

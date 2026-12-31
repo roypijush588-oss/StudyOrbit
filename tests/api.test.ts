@@ -13,6 +13,8 @@ globalThis.fetch = ((input: any, init?: any) =>
   upstream(init?.signal ?? input?.signal)) as typeof fetch;
 
 const { app } = await import('../server/app.ts');
+let testUsers = 0;
+app.locals.verifyToken = async () => `user-${testUsers++}`;
 let base = '';
 let server: ReturnType<typeof app.listen>;
 
@@ -29,7 +31,7 @@ after(() => {
 const chat = (ip: string, body: unknown = { messages: [{ role: 'user', text: 'hi' }] }) =>
   realFetch(`${base}/api/ai/routine-chat`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test', 'X-Forwarded-For': ip },
     body: JSON.stringify(body),
   });
 
@@ -104,7 +106,7 @@ test('keeps CORS headers on rate-limited replies to the Android app', async () =
   const send = () =>
     realFetch(`${base}/api/ai/routine-chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.0.8', Origin: 'https://localhost' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test', 'X-Forwarded-For': '10.0.0.8', Origin: 'https://localhost' },
       body: '{}',
     });
   for (let i = 0; i < 4; i++) await send();

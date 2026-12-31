@@ -206,12 +206,13 @@ test('server preserves both recurring Friday and Jan 1 exception in one routine-
     )) as typeof fetch;
 
   const { app } = await import('../server/app.ts');
+  app.locals.verifyToken = async () => 'test-user';
   const server = app.listen(0);
   try {
     const { port } = server.address() as AddressInfo;
     const res = await realFetch(`http://127.0.0.1:${port}/api/ai/routine-chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' },
       body: JSON.stringify({
         messages: [{ role: 'user', text: 'Give me a special schedule for Jan 1, 2027 only.' }],
         todayISO: '2026-12-31',

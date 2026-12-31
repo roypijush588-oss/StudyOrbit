@@ -17,6 +17,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
 }) as typeof fetch;
 
 const { app } = await import('../server/app.ts');
+app.locals.verifyToken = async () => 'test-user';
 let base = '';
 let server: ReturnType<typeof app.listen>;
 before(() => { server = app.listen(0); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
@@ -25,7 +26,7 @@ after(() => { server.close(); server.closeAllConnections(); });
 const chat = async (body: Record<string, unknown>) =>
   (await realFetch(`${base}/api/ai/routine-chat`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test' },
     body: JSON.stringify({ messages: [{ role: 'user', text: 'make my plan' }], ...body }),
   })).json();
 
