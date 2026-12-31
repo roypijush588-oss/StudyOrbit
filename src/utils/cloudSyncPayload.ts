@@ -108,6 +108,7 @@ export const taskDocId = (task: StudyTask): string => {
 export interface PreferencesPayload {
   ownerId: string;
   reminderTime: string;
+  dailyReminderEnabled: boolean;
   motivationalNotificationsEnabled: boolean;
   alarmSoundId: string;
   examStartDate: string;
@@ -122,6 +123,7 @@ export function buildPreferencesPayload(ownerId: string, state: AppState): Prefe
   return {
     ownerId,
     reminderTime,
+    dailyReminderEnabled: state.dailyReminderEnabled !== false,
     motivationalNotificationsEnabled: state.motivationalNotificationsEnabled !== false,
     alarmSoundId,
     examStartDate,
@@ -459,6 +461,7 @@ export function computeSyncFingerprint(
 ): string {
   const compact = {
     reminderTime: state.reminderTime,
+    dailyReminderEnabled: state.dailyReminderEnabled !== false,
     motivationalNotificationsEnabled: state.motivationalNotificationsEnabled !== false,
     alarmSoundId: state.alarmSoundId || 'classic_chime',
     examStartDate: state.examStartDate || '',

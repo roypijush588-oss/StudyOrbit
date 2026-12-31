@@ -26,6 +26,7 @@ export interface AppState {
   sessions: FocusSession[];
   routineChecks: Record<string, Record<string, boolean>>;
   reminderTime: string;
+  dailyReminderEnabled?: boolean;
   motivationalNotificationsEnabled?: boolean;
   alarmSoundId?: string;
   customAlarmSoundUri?: string;
@@ -77,6 +78,7 @@ export const createEmptyAppState = (): AppState => ({
   sessions: [],
   routineChecks: {},
   reminderTime: '19:00',
+  dailyReminderEnabled: true,
   motivationalNotificationsEnabled: true,
   alarmSoundId: 'classic_chime',
   customAlarmSoundUri: '',
@@ -478,6 +480,9 @@ export const normalizeAppState = (raw: unknown): AppState | null => {
       ? raw.reminderTime
       : '19:00';
 
+  const dailyReminderEnabled =
+    typeof raw.dailyReminderEnabled === 'boolean' ? raw.dailyReminderEnabled : true;
+
   const motivationalNotificationsEnabled =
     typeof raw.motivationalNotificationsEnabled === 'boolean'
       ? raw.motivationalNotificationsEnabled
@@ -496,6 +501,7 @@ export const normalizeAppState = (raw: unknown): AppState | null => {
     sessions: sanitizeSessions(raw.sessions),
     routineChecks: sanitizeRoutineChecks(raw.routineChecks),
     reminderTime: reminderRaw,
+    dailyReminderEnabled,
     motivationalNotificationsEnabled,
     alarmSoundId,
     customAlarmSoundUri,
@@ -517,6 +523,7 @@ export const normalizeAppState = (raw: unknown): AppState | null => {
 export const hasMeaningfulAppData = (state: AppState): boolean => {
   if (state.tasks.length > 0 || state.sessions.length > 0) return true;
   if (state.reminderTime && state.reminderTime !== '19:00') return true;
+  if (state.dailyReminderEnabled === false) return true;
   if (state.motivationalNotificationsEnabled === false) return true;
   if (state.alarmSoundId && state.alarmSoundId !== 'classic_chime') return true;
   if (state.customAlarmSoundUri) return true;
@@ -777,6 +784,10 @@ export const mergeAppStates = (base: AppState, extra: AppState): AppState => {
     sessions: Array.from(sessionMap.values()),
     routineChecks,
     reminderTime: extra.reminderTime !== '19:00' ? extra.reminderTime : base.reminderTime,
+    dailyReminderEnabled:
+      typeof extra.dailyReminderEnabled === 'boolean'
+        ? extra.dailyReminderEnabled
+        : (base.dailyReminderEnabled ?? true),
     motivationalNotificationsEnabled:
       typeof extra.motivationalNotificationsEnabled === 'boolean'
         ? extra.motivationalNotificationsEnabled

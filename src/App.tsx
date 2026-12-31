@@ -152,11 +152,6 @@ type TaskFilter = 'all' | 'today' | 'selected' | 'pending' | 'done';
 type CalendarMode = 'week' | 'month';
 type FocusSession = AppState['sessions'][number];
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
-
 const SUBJECT_PROGRESS_LIST = [
   'Mathematics',
   'Science',
@@ -795,27 +790,6 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Install prompt
-  const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
-  useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault();
-      installPromptRef.current = e as BeforeInstallPromptEvent;
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
-
-  const handleInstallClick = async () => {
-    if (installPromptRef.current) {
-      await installPromptRef.current.prompt();
-      await installPromptRef.current.userChoice;
-      installPromptRef.current = null;
-    } else {
-      showToast('Use your browser menu and choose “Add to Home screen” when available.');
-    }
-  };
-
   // Daily reminder scheduling (Android AlarmManager on native APK; setTimeout fallback on web)
   const nativeAndroid = isNativeAndroid();
   const reminderTimeoutRef = useRef<number | null>(null);
@@ -840,20 +814,25 @@ export default function App() {
   }, [state.reminderTime]);
 
   const scheduleReminder = useCallback(
-    (timeStr: string) => {
+    (timeStr: string, enabled = true) => {
       const cleanTime = timeStr || '19:00';
-      if (nativeAndroid) {
-        if (reminderTimeoutRef.current !== null) {
-          window.clearTimeout(reminderTimeoutRef.current);
-          reminderTimeoutRef.current = null;
+      if (reminderTimeoutRef.current !== null) {
+        window.clearTimeout(reminderTimeoutRef.current);
+        reminderTimeoutRef.current = null;
+      }
+
+      if (!enabled) {
+        if (nativeAndroid) {
+          void scheduleNativeDailyReminder({ time: cleanTime, enabled: false });
         }
+        return;
+      }
+
+      if (nativeAndroid) {
         void scheduleNativeDailyReminder({ time: cleanTime, enabled: true });
         return;
       }
 
-      if (reminderTimeoutRef.current !== null) {
-        window.clearTimeout(reminderTimeoutRef.current);
-      }
       const match = cleanTime.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
       const h = match ? Number(match[1]) : 19;
       const m = match ? Number(match[2]) : 0;
@@ -871,30 +850,31 @@ export default function App() {
             body: 'Your planned study time is here. Open your study plan and choose one small task.',
           });
         }
-        scheduleReminder(safeTime);
+        scheduleReminder(safeTime, true);
       }, delayMs);
     },
     [nativeAndroid]
   );
 
   useEffect(() => {
+    const enabled = state.dailyReminderEnabled !== false;
     if (nativeAndroid) {
       if (wasDataExplicitlyCleared() && !hasMeaningfulAppData(state)) {
         return;
       }
       void scheduleNativeDailyReminder({
         time: state.reminderTime || '19:00',
-        enabled: true,
+        enabled,
       });
       return;
     }
-    scheduleReminder(state.reminderTime || '19:00');
+    scheduleReminder(state.reminderTime || '19:00', enabled);
     return () => {
       if (reminderTimeoutRef.current !== null) {
         window.clearTimeout(reminderTimeoutRef.current);
       }
     };
-  }, [nativeAndroid, state.reminderTime, scheduleReminder]);
+  }, [nativeAndroid, state.reminderTime, state.dailyReminderEnabled, scheduleReminder]);
 
   const requestNotifications = async () => {
     if (nativeAndroid) {
@@ -3737,18 +3717,53 @@ export default function App() {
           <header className="page-head">
             <div>
               <h1>Settings</h1>
-              <p>Reminders, installation and your study data.</p>
+              <p>Reminders and your study data.</p>
             </div>
           </header>
 
           <div className="block">
             <div className="block-head"><h2>Reminders</h2></div>
             <div className="setting">
+              <label htmlFor="dailyReminderToggle">
+                <span className="row-title">Daily reminder</span>
+                <span className="row-meta">Get a daily nudge at your chosen study start time.</span>
+              </label>
+              <input
+                id="dailyReminderToggle"
+                type="checkbox"
+                role="switch"
+                className="switch"
+                checked={state.dailyReminderEnabled !== false}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  const targetTime = reminderInput || state.reminderTime || '19:00';
+                  setState((prev) => ({
+                    ...prev,
+                    dailyReminderEnabled: enabled,
+                    ...(enabled ? { reminderTime: targetTime } : {}),
+                  }));
+                  scheduleReminder(targetTime, enabled);
+                  showToast(enabled ? 'Daily reminder enabled' : 'Daily reminder turned off');
+                }}
+              />
+            </div>
+            <div className="setting">
               <label htmlFor="reminderTime">
                 <span className="row-title">Daily reminder time</span>
-                <span className="row-meta">A nudge for your planned study start.</span>
+                <span className="row-meta">
+                  {state.dailyReminderEnabled === false
+                    ? 'Turn on Daily reminder to edit this time.'
+                    : 'A nudge for your planned study start.'}
+                </span>
               </label>
-              <input type="time" id="reminderTime" className="auto" value={reminderInput} onChange={(e) => setReminderInput(e.target.value)} />
+              <input
+                type="time"
+                id="reminderTime"
+                className="auto"
+                value={reminderInput}
+                disabled={state.dailyReminderEnabled === false}
+                onChange={(e) => setReminderInput(e.target.value)}
+              />
             </div>
             <div className="setting">
               <label htmlFor="motivationalToggle">
@@ -3775,10 +3790,11 @@ export default function App() {
               <button
                 type="button"
                 className="btn primary"
+                disabled={state.dailyReminderEnabled === false}
                 onClick={() => {
                   const nextTime = reminderInput || '19:00';
-                  setState((prev) => ({ ...prev, reminderTime: nextTime }));
-                  scheduleReminder(nextTime);
+                  setState((prev) => ({ ...prev, reminderTime: nextTime, dailyReminderEnabled: true }));
+                  scheduleReminder(nextTime, true);
                   showToast('Daily reminder saved on this device');
                 }}
               >
@@ -3844,16 +3860,6 @@ export default function App() {
                   () => selectAlarmSound('device_custom', state.customAlarmSoundUri, state.customAlarmSoundLabel),
                   () => toggleSoundPreview('device_custom', state.customAlarmSoundUri)
                 )}
-            </div>
-          </div>
-
-          <div className="block">
-            <div className="block-head">
-              <div>
-                <h2>Install and offline use</h2>
-                <p>After the first load the app works offline. Chat research needs internet.</p>
-              </div>
-              <button type="button" className="btn" onClick={handleInstallClick}>Install app</button>
             </div>
           </div>
 

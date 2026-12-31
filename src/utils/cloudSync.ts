@@ -226,6 +226,9 @@ export async function pullCloudState(uid: string): Promise<CloudPullResult> {
       if (typeof d.reminderTime === 'string' && TIME_RE.test(d.reminderTime)) {
         resultState.reminderTime = d.reminderTime;
       }
+      if (typeof d.dailyReminderEnabled === 'boolean') {
+        resultState.dailyReminderEnabled = d.dailyReminderEnabled;
+      }
       if (typeof d.motivationalNotificationsEnabled === 'boolean') {
         resultState.motivationalNotificationsEnabled = d.motivationalNotificationsEnabled;
       }
@@ -547,6 +550,7 @@ export async function pushCloudState(
     } else if (prevMeta.preferencesDigest !== prefDigest) {
       writer.update(prefRef, {
         reminderTime: prefPayload.reminderTime,
+        dailyReminderEnabled: prefPayload.dailyReminderEnabled,
         motivationalNotificationsEnabled: prefPayload.motivationalNotificationsEnabled,
         alarmSoundId: prefPayload.alarmSoundId,
         examStartDate: prefPayload.examStartDate,

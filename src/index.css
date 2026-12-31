@@ -28,6 +28,7 @@ body { font: 15px/1.5 var(--body); color: var(--ink); -webkit-font-smoothing: an
 button, input, select, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; cursor: pointer; text-align: inherit; }
 button:disabled { opacity: .45; cursor: default; }
+input:disabled { opacity: .45; cursor: not-allowed; }
 a { color: var(--blue); }
 ul, ol { list-style: none; }
 svg { flex-shrink: 0; }

@@ -44,13 +44,15 @@ const makeDay = (overrides: Partial<DayPlanData> = {}): DayPlanData => ({
   ...overrides,
 });
 
-test('buildPreferencesPayload validates time, date, and string bounds', () => {
+test('buildPreferencesPayload validates time, date, dailyReminderEnabled, and string bounds', () => {
   const state = createEmptyAppState();
   state.reminderTime = 'bad-time';
+  state.dailyReminderEnabled = false;
   state.examStartDate = '2026-02-31';
   state.examName = 'X'.repeat(90);
   const payload = buildPreferencesPayload('user_1', state);
   assert.equal(payload.reminderTime, '19:00');
+  assert.equal(payload.dailyReminderEnabled, false);
   assert.equal(payload.examStartDate, '');
   assert.equal(payload.examName.length, 60);
   assert.equal(payload.ownerId, 'user_1');

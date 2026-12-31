@@ -163,6 +163,7 @@ test('owner can CRUD tasks, examData, routineTemplates, exceptions, memory, chec
     setDoc(doc(dbA, 'users', 'user_a', 'preferences', 'settings'), {
       ownerId: 'user_a',
       reminderTime: '19:00',
+      dailyReminderEnabled: false,
       motivationalNotificationsEnabled: true,
       alarmSoundId: 'classic_chime',
       examStartDate: '2027-02-10',

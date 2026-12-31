@@ -142,6 +142,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId',
           'reminderTime',
+          'dailyReminderEnabled',
           'motivationalNotificationsEnabled',
           'alarmSoundId',
           'examStartDate',
@@ -151,6 +152,7 @@ service cloud.firestore {
         ])
         && isValidId(data.ownerId)
         && isValidTime(data.reminderTime)
+        && (!('dailyReminderEnabled' in data) || data.dailyReminderEnabled is bool)
         && data.motivationalNotificationsEnabled is bool
         && isValidStr(data.alarmSoundId, 1, 64)
         && isValidOptDate(data.examStartDate)
@@ -480,6 +482,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && changedKeys().hasOnly([
             'reminderTime',
+            'dailyReminderEnabled',
             'motivationalNotificationsEnabled',
             'alarmSoundId',
             'examStartDate',
