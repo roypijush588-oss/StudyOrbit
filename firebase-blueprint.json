@@ -436,6 +436,96 @@
         }
       },
       "required": ["ownerId", "date", "dayKey", "slots", "createdAt", "updatedAt"]
+    },
+    "ExamDataDoc": {
+      "title": "Exam Data",
+      "description": "Exam checklist, custom exams, study phases, and secondary exams.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "examChecklist": {
+          "type": "object",
+          "description": "Map of checklist item to completion boolean (max 120 keys)."
+        },
+        "customExams": {
+          "type": "array",
+          "description": "Bounded list of up to 24 exam paper maps."
+        },
+        "customPhases": {
+          "type": "array",
+          "description": "Bounded list of up to 10 preparation phase maps."
+        },
+        "secondaryExams": {
+          "type": "array",
+          "description": "Bounded list of up to 40 secondary exam maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "examChecklist",
+        "customExams",
+        "customPhases",
+        "secondaryExams",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatSessionDoc": {
+      "title": "AI Chat Session",
+      "description": "A saved multi-turn AI routine assistant conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded list of 1 to 60 chat message maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "sessionId", "title", "updatedAtMs", "messages", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -474,6 +564,14 @@
     "/users/{userId}/checks/{checkKey}": {
       "schema": { "$ref": "#/entities/RoutineCheckDoc" },
       "description": "Per-date routine slot completion check maps."
+    },
+    "/users/{userId}/examData/{docId}": {
+      "schema": { "$ref": "#/entities/ExamDataDoc" },
+      "description": "Exam checklist, custom exams, study phases, and secondary exams."
+    },
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSessionDoc" },
+      "description": "Saved per-user AI chat history sessions."
     }
   }
 }

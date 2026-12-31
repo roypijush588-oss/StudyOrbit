@@ -66,9 +66,12 @@ test('keeps upstream error details private', async () => {
   assert.doesNotMatch(text, /internal detail|test-secret-key|project-123/);
 });
 
-test('reports a bad server key as unavailable', async () => {
+test('reports a bad server key as unavailable without leaking env var names', async () => {
   upstream = upstreamError(401, 'API key not valid');
-  assert.equal((await chat('10.0.0.5')).status, 503);
+  const res = await chat('10.0.0.5');
+  assert.equal(res.status, 503);
+  const text = await res.text();
+  assert.doesNotMatch(text, /GEMINI_API_KEY|API key not valid/i);
 });
 
 test('gives up on a hanging upstream', async () => {

@@ -1,7 +1,7 @@
-import type { DayKey, DayPlanData, RoutineSlot } from '../data/studySystem';
-import type { ChatMemory } from './chatStore';
+import type { DayKey, DayPlanData, ExamItem, PhaseInfo, RoutineSlot } from '../data/studySystem';
+import type { ChatMemory, ChatSession, StoredMessage } from './chatStore';
 import { getDayKeyForCalendarDate, isValidExceptionDate } from './scheduleExceptions';
-import type { AppState, FocusSession, StudyTask } from './storage';
+import type { AppState, FocusSession, SecondaryExam, StudyTask } from './storage';
 import { sanitizeAlarmSoundId } from './alarmSounds';
 
 export const VALID_DAY_KEYS = new Set<DayKey>([
@@ -36,6 +36,13 @@ export const MAX_MEMORY = 30;
 export const MAX_CHECKS = 120;
 export const MAX_SLOTS_PER_DAY = 30;
 export const MAX_CHECK_SLOTS = 40;
+export const MAX_EXAM_CHECKLIST = 120;
+export const MAX_CUSTOM_EXAMS = 24;
+export const MAX_CUSTOM_PHASES = 10;
+export const MAX_SECONDARY_EXAMS = 40;
+export const MAX_CHAT_SESSIONS = 30;
+export const MAX_CHAT_MESSAGES = 60;
+export const MAX_CHAT_MSG_CHARS = 4000;
 
 export const clampStr = (val: unknown, maxLen: number, fallback = ''): string => {
   if (typeof val !== 'string') return fallback;
@@ -72,9 +79,8 @@ export const toSafeCheckKey = (localKey: string): {
 
 export const fromCheckDocKey = (date: string, dayKey: string): string => `${date}:${dayKey}`;
 
-// Deterministic dual 32-bit FNV-1a hex hash for stable immutable session IDs.
-export const sessionDocId = (session: FocusSession): string => {
-  const seed = `${session.date}|${session.at}|${session.subject}|${session.minutes}|${session.topic}`;
+// Deterministic dual 32-bit FNV-1a hex hash for stable immutable session IDs & diff digests.
+export const hashStringHex = (seed: string): string => {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   for (let i = 0; i < seed.length; i++) {
@@ -86,8 +92,13 @@ export const sessionDocId = (session: FocusSession): string => {
   }
   const p1 = (h1 >>> 0).toString(16).padStart(8, '0');
   const p2 = (h2 >>> 0).toString(16).padStart(8, '0');
-  return `s_${p1}${p2}`;
+  return `${p1}${p2}`;
 };
+
+export const payloadDigest = (payload: unknown): string => hashStringHex(JSON.stringify(payload));
+
+export const sessionDocId = (session: FocusSession): string =>
+  `s_${hashStringHex(`${session.date}|${session.at}|${session.subject}|${session.minutes}|${session.topic}`)}`;
 
 export const taskDocId = (task: StudyTask): string => {
   const num = Math.max(1, Math.min(9999999999999, Math.round(task.id)));
@@ -115,6 +126,92 @@ export function buildPreferencesPayload(ownerId: string, state: AppState): Prefe
     alarmSoundId,
     examStartDate,
     examName: clampStr(state.examName, 60, ''),
+  };
+}
+
+export interface ExamDataPayload {
+  ownerId: string;
+  examChecklist: Record<string, boolean>;
+  customExams: ExamItem[];
+  customPhases: PhaseInfo[];
+  secondaryExams: SecondaryExam[];
+}
+
+export function buildExamDataPayload(ownerId: string, state: AppState): ExamDataPayload {
+  const examChecklist: Record<string, boolean> = {};
+  let checkCount = 0;
+  for (const [key, val] of Object.entries(state.examChecklist || {})) {
+    if (checkCount >= MAX_EXAM_CHECKLIST) break;
+    if (typeof val !== 'boolean') continue;
+    const safeKey = clampStr(key, 120);
+    if (!safeKey) continue;
+    examChecklist[safeKey] = val;
+    checkCount += 1;
+  }
+
+  const customExams: ExamItem[] = (state.customExams || [])
+    .filter((item) => item && DATE_RE.test(item.date) && isValidExceptionDate(item.date) && item.subject.trim())
+    .slice(0, MAX_CUSTOM_EXAMS)
+    .map((item) => ({
+      date: item.date.trim(),
+      day: clampStr(item.day, 20, ''),
+      subject: clampStr(item.subject, 80, 'Exam'),
+    }));
+
+  const customPhases: PhaseInfo[] = (state.customPhases || [])
+    .filter((item) => item && typeof item.title === 'string' && item.title.trim())
+    .slice(0, MAX_CUSTOM_PHASES)
+    .map((item, idx) => ({
+      phase: typeof item.phase === 'number' && Number.isFinite(item.phase) ? Math.round(item.phase) : idx + 1,
+      period: clampStr(item.period, 60, ''),
+      title: clampStr(item.title, 80, 'Phase'),
+      mission: clampStr(item.mission, 140, ''),
+      tagline: clampStr(item.tagline, 180, ''),
+      bullets: Array.isArray(item.bullets)
+        ? item.bullets
+            .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+            .slice(0, 8)
+            .map((b) => b.trim().slice(0, 180))
+        : [],
+    }));
+
+  const secondaryExams: SecondaryExam[] = (state.secondaryExams || [])
+    .filter((item) => item && item.title.trim() && DATE_RE.test(item.date) && isValidExceptionDate(item.date))
+    .slice(0, MAX_SECONDARY_EXAMS)
+    .map((item, idx) => {
+      const syllabus = clampStr(item.syllabus, 200);
+      const marks =
+        typeof item.marks === 'number' && Number.isFinite(item.marks) && item.marks > 0
+          ? Math.min(1000, Math.round(item.marks))
+          : undefined;
+      const papers = Array.isArray(item.papers)
+        ? item.papers
+            .filter((p) => p && DATE_RE.test(p.date) && isValidExceptionDate(p.date) && p.subject.trim())
+            .slice(0, MAX_CUSTOM_EXAMS)
+            .map((p) => ({
+              date: p.date.trim(),
+              day: clampStr(p.day, 20, ''),
+              subject: clampStr(p.subject, 80, 'Exam'),
+            }))
+        : [];
+      return {
+        id: toSafeId(item.id || `sec_${idx + 1}`, 64),
+        title: clampStr(item.title, 100, 'Exam'),
+        date: item.date.trim(),
+        subject: clampStr(item.subject, 60, 'Multiple'),
+        ...(syllabus ? { syllabus } : {}),
+        ...(marks ? { marks } : {}),
+        source: item.source === 'ai' ? 'ai' : 'manual',
+        ...(papers.length > 0 ? { papers } : {}),
+      };
+    });
+
+  return {
+    ownerId,
+    examChecklist,
+    customExams,
+    customPhases,
+    secondaryExams,
   };
 }
 
@@ -302,19 +399,132 @@ export function buildRoutineCheckPayload(
   };
 }
 
-export function computeSyncFingerprint(state: AppState, memory: ChatMemory): string {
+export interface ChatSessionPayload {
+  ownerId: string;
+  sessionId: string;
+  title: string;
+  topic?: string;
+  updatedAtMs: number;
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    createdAt: number;
+  }>;
+}
+
+export function buildChatSessionPayload<M extends StoredMessage>(
+  ownerId: string,
+  session: ChatSession<M>
+): ChatSessionPayload | null {
+  if (!session || !Array.isArray(session.messages) || session.messages.length === 0) return null;
+  const sessionId = toSafeId(session.id || '', 128);
+  if (!sessionId || !ID_SAFE_RE.test(sessionId)) return null;
+
+  const messages = session.messages
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim())
+    .slice(-MAX_CHAT_MESSAGES)
+    .map((m, idx) => ({
+      id: toSafeId(m.id || `m_${idx + 1}`, 64),
+      role: m.role,
+      text: m.text.slice(0, MAX_CHAT_MSG_CHARS),
+      createdAt:
+        typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) && m.createdAt > 0
+          ? Math.round(m.createdAt)
+          : Date.now(),
+    }));
+
+  if (messages.length === 0) return null;
+  const title = clampStr(session.title, 80, 'New chat') || 'New chat';
+  const topic = clampStr(session.topic, 80);
+  const updatedAtMs =
+    typeof session.updatedAt === 'number' && Number.isFinite(session.updatedAt) && session.updatedAt > 0
+      ? Math.round(session.updatedAt)
+      : messages[messages.length - 1].createdAt;
+
+  return {
+    ownerId,
+    sessionId,
+    title,
+    ...(topic ? { topic } : {}),
+    updatedAtMs,
+    messages,
+  };
+}
+
+export function computeSyncFingerprint(
+  state: AppState,
+  memory: ChatMemory,
+  chatSessions: ChatSession<StoredMessage>[] = []
+): string {
   const compact = {
     reminderTime: state.reminderTime,
     motivationalNotificationsEnabled: state.motivationalNotificationsEnabled !== false,
     alarmSoundId: state.alarmSoundId || 'classic_chime',
     examStartDate: state.examStartDate || '',
     examName: state.examName || '',
+    examChecklist: state.examChecklist || {},
+    customExams: state.customExams || [],
+    customPhases: state.customPhases || [],
+    secondaryExams: state.secondaryExams || [],
     tasks: state.tasks.map((t) => [t.id, t.date, t.time || '', t.subject, t.title, t.duration, t.done ? 1 : 0]),
     sessions: state.sessions.map((s) => [s.date, s.minutes, s.subject, s.topic, s.at]),
     routineChecks: state.routineChecks,
     customWeeklySystem: state.customWeeklySystem || {},
     scheduleExceptions: state.scheduleExceptions || {},
     memory,
+    chatSessions: chatSessions.slice(0, MAX_CHAT_SESSIONS).map((s) => [
+      s.id,
+      s.title,
+      s.topic || '',
+      s.updatedAt,
+      s.messages.length,
+      s.messages[s.messages.length - 1]?.id || '',
+      s.messages[s.messages.length - 1]?.text.slice(0, 120) || '',
+    ]),
   };
   return JSON.stringify(compact);
+}
+
+/**
+ * Computes which document IDs should be created, updated, skipped, or deleted
+ * safely. Deletions are strictly skipped when `collectionComplete` is false so
+ * partial downloads or query caps can never wipe existing cloud records.
+ */
+export function planCollectionDiff(params: {
+  activePayloads: Map<string, string>; // docId -> digest
+  knownDigests: Map<string, string>; // docId -> digest from last pull/push
+  collectionComplete: boolean;
+  allowDeletes?: boolean;
+}): {
+  toCreate: string[];
+  toUpdate: string[];
+  toSkip: string[];
+  toDelete: string[];
+} {
+  const toCreate: string[] = [];
+  const toUpdate: string[] = [];
+  const toSkip: string[] = [];
+  const toDelete: string[] = [];
+
+  for (const [id, digest] of params.activePayloads) {
+    const prev = params.knownDigests.get(id);
+    if (prev === undefined) {
+      toCreate.push(id);
+    } else if (prev !== digest) {
+      toUpdate.push(id);
+    } else {
+      toSkip.push(id);
+    }
+  }
+
+  if (params.collectionComplete && params.allowDeletes !== false) {
+    for (const oldId of params.knownDigests.keys()) {
+      if (!params.activePayloads.has(oldId)) {
+        toDelete.push(oldId);
+      }
+    }
+  }
+
+  return { toCreate, toUpdate, toSkip, toDelete };
 }

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildChatSessionPayload,
+  buildExamDataPayload,
   buildMemoryEntryPayload,
   buildPreferencesPayload,
   buildRoutineCheckPayload,
@@ -10,6 +12,8 @@ import {
   buildTaskPayload,
   computeSyncFingerprint,
   fromCheckDocKey,
+  payloadDigest,
+  planCollectionDiff,
   sessionDocId,
   taskDocId,
   toSafeCheckKey,
@@ -144,7 +148,106 @@ test('memory and routine check keys normalize cleanly to Firestore-safe IDs', ()
   assert.equal(Object.keys(chk.slots).length, 40);
 });
 
-test('computeSyncFingerprint detects task and memory edits but ignores device-local alarm URI', () => {
+test('buildExamDataPayload sanitizes checklists, exams, phases, and secondary exams', () => {
+  const state = createEmptyAppState();
+  state.examChecklist = { 'Algebra ch 1': true, 'Geometry': false };
+  state.customExams = [
+    { date: '2027-02-15', day: 'Mon', subject: 'Bengali' },
+    { date: '2027-02-31', day: 'Invalid', subject: 'Bad Date' },
+  ];
+  state.customPhases = [
+    { phase: 1, period: 'Nov-Dec', title: 'Foundation', mission: 'Build basics', tagline: 'Go steady', bullets: ['Revise'] },
+    { phase: 2, period: 'Jan', title: '   ', mission: 'Skip', tagline: '', bullets: [] },
+  ];
+  state.secondaryExams = [
+    { id: 'sec_1', title: 'Unit Test', date: '2027-01-20', subject: 'Math', marks: 50, source: 'manual' },
+    { id: 'sec_bad', title: 'Bad Exam', date: 'not-a-date', subject: 'Science', source: 'ai' },
+  ];
+
+  const payload = buildExamDataPayload('user_1', state);
+  assert.equal(payload.ownerId, 'user_1');
+  assert.equal(payload.examChecklist['Algebra ch 1'], true);
+  assert.equal(payload.customExams.length, 1);
+  assert.equal(payload.customExams[0].subject, 'Bengali');
+  assert.equal(payload.customPhases.length, 1);
+  assert.equal(payload.customPhases[0].title, 'Foundation');
+  assert.equal(payload.secondaryExams.length, 1);
+  assert.equal(payload.secondaryExams[0].title, 'Unit Test');
+});
+
+test('buildChatSessionPayload rejects empty sessions and sanitizes messages', () => {
+  assert.equal(
+    buildChatSessionPayload('user_1', { id: 'c1', title: 'Empty', updatedAt: 1000, messages: [] }),
+    null
+  );
+  const built = buildChatSessionPayload('user_1', {
+    id: 'chat/with spaces!',
+    title: '  Revision plan  ',
+    topic: 'Math',
+    updatedAt: 1700000000000,
+    messages: [
+      { id: 'm1', role: 'user', text: 'Plan my week', createdAt: 1700000000000 },
+      { id: 'm2', role: 'assistant', text: '   ', createdAt: 1700000000001 },
+      { id: 'm3', role: 'assistant', text: 'Here is your plan.', createdAt: 1700000000002 },
+    ],
+  });
+  assert.ok(built);
+  assert.equal(built.ownerId, 'user_1');
+  assert.match(built.sessionId, /^[A-Za-z0-9_-]+$/);
+  assert.equal(built.title, 'Revision plan');
+  assert.equal(built.topic, 'Math');
+  assert.equal(built.messages.length, 2);
+});
+
+test('payloadDigest is deterministic and planCollectionDiff prevents destructive deletes', () => {
+  const p1 = payloadDigest({ a: 1, b: 'x' });
+  const p2 = payloadDigest({ a: 1, b: 'x' });
+  const p3 = payloadDigest({ a: 2, b: 'x' });
+  assert.equal(p1, p2);
+  assert.notEqual(p1, p3);
+
+  const active = new Map([
+    ['keep', 'd1'],
+    ['update', 'd2_new'],
+    ['create', 'd3'],
+  ]);
+  const known = new Map([
+    ['keep', 'd1'],
+    ['update', 'd2_old'],
+    ['removed', 'd4'],
+  ]);
+
+  const fullDiff = planCollectionDiff({
+    activePayloads: active,
+    knownDigests: known,
+    collectionComplete: true,
+    allowDeletes: true,
+  });
+  assert.deepEqual(fullDiff.toCreate, ['create']);
+  assert.deepEqual(fullDiff.toUpdate, ['update']);
+  assert.deepEqual(fullDiff.toSkip, ['keep']);
+  assert.deepEqual(fullDiff.toDelete, ['removed']);
+
+  // Incomplete pull must NEVER delete cloud documents
+  const partialDiff = planCollectionDiff({
+    activePayloads: active,
+    knownDigests: known,
+    collectionComplete: false,
+    allowDeletes: true,
+  });
+  assert.deepEqual(partialDiff.toDelete, []);
+
+  // Explicit allowDeletes: false (initial merge / switch) must NEVER delete cloud documents
+  const mergeDiff = planCollectionDiff({
+    activePayloads: active,
+    knownDigests: known,
+    collectionComplete: true,
+    allowDeletes: false,
+  });
+  assert.deepEqual(mergeDiff.toDelete, []);
+});
+
+test('computeSyncFingerprint detects task, memory, examData, and chatSessions edits but ignores alarm URI', () => {
   const a = createEmptyAppState();
   const b = createEmptyAppState();
   b.customAlarmSoundUri = 'content://media/audio/123';
@@ -153,4 +256,18 @@ test('computeSyncFingerprint detects task and memory edits but ignores device-lo
   b.tasks.push({ id: 1, date: '2026-12-31', subject: 'Math', title: 'Test', duration: 25, done: false });
   assert.notEqual(computeSyncFingerprint(a, {}), computeSyncFingerprint(b, {}));
   assert.notEqual(computeSyncFingerprint(a, {}), computeSyncFingerprint(a, { wake_time: '04:00' }));
+
+  const c = createEmptyAppState();
+  c.examChecklist = { 'Chapter 1': true };
+  assert.notEqual(computeSyncFingerprint(a, {}), computeSyncFingerprint(c, {}));
+
+  const sessions = [
+    {
+      id: 'c1',
+      title: 'Sleep schedule',
+      updatedAt: 1700000000000,
+      messages: [{ id: 'm1', role: 'user' as const, text: 'I wake up at 4 AM', createdAt: 1700000000000 }],
+    },
+  ];
+  assert.notEqual(computeSyncFingerprint(a, {}, []), computeSyncFingerprint(a, {}, sessions));
 });

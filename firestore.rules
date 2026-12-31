@@ -93,8 +93,20 @@ service cloud.firestore {
             && slots[slots.size() - 1].keys().size() <= 15));
     }
 
+    function isValidBoundedList(items, maxItems) {
+      return items is list
+        && items.size() <= maxItems
+        && (items.size() == 0
+          || (items[0] is map && items[items.size() - 1] is map));
+    }
+
+    // Validates that the parent /users/{userId} doc exists (pre-write) OR is
+    // being created atomically in the same batch (post-write) with the caller's UID.
     function hasOwnerDoc(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId));
+      return (exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid)
+        || (existsAfter(/databases/$(database)/documents/users/$(userId))
+          && getAfter(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid);
     }
 
     // 3. Standalone entity validators (no existing() or diff() inside)
@@ -143,6 +155,35 @@ service cloud.firestore {
         && isValidStr(data.alarmSoundId, 1, 64)
         && isValidOptDate(data.examStartDate)
         && isValidStr(data.examName, 0, 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExamData(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'examChecklist',
+          'customExams',
+          'customPhases',
+          'secondaryExams',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'examChecklist',
+          'customExams',
+          'customPhases',
+          'secondaryExams',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.examChecklist is map
+        && data.examChecklist.size() <= 120
+        && isValidBoundedList(data.customExams, 24)
+        && isValidBoundedList(data.customPhases, 10)
+        && isValidBoundedList(data.secondaryExams, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -333,11 +374,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidChatSession(data) {
+      return data.keys().hasAll(['ownerId', 'sessionId', 'title', 'updatedAtMs', 'messages', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sessionId', 'title', 'topic', 'updatedAtMs', 'messages', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.sessionId)
+        && isValidStr(data.title, 1, 80)
+        && (!('topic' in data) || isValidStr(data.topic, 0, 80))
+        && data.updatedAtMs is number
+        && data.updatedAtMs > 0
+        && data.messages is list
+        && data.messages.size() >= 1
+        && data.messages.size() <= 60
+        && data.messages[0] is map
+        && data.messages[data.messages.size() - 1] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Root owner profile document (Master Gate anchor)
     match /users/{userId} {
+      // Allow reading a non-existent profile doc for the owner so first-time
+      // registration can check exists() without triggering PERMISSION_DENIED.
       allow get: if isValidId(userId)
         && isOwner(userId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if false;
 
       allow create: if isValidId(userId)
@@ -365,7 +426,7 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && docId == 'account'
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if false;
 
         allow create: if isValidId(userId)
@@ -398,7 +459,7 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && prefId == 'settings'
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -433,12 +494,51 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // 7. Study tasks
+      // 7. Exam schedule, phases, checklist, and secondary exams
+      match /examData/{docId} {
+        allow get: if isValidId(userId)
+          && docId == 'current'
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && docId == 'current'
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidExamData(incoming());
+
+        allow update: if isValidId(userId)
+          && docId == 'current'
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly([
+            'examChecklist',
+            'customExams',
+            'customPhases',
+            'secondaryExams',
+            'updatedAt'
+          ])
+          && isValidExamData(incoming());
+
+        allow delete: if isValidId(userId)
+          && docId == 'current'
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 8. Study tasks
       match /tasks/{taskId} {
         allow get: if isValidId(userId)
           && isValidId(taskId)
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -467,12 +567,12 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // 8. Immutable focus sessions
+      // 9. Immutable focus sessions
       match /sessions/{sessionId} {
         allow get: if isValidId(userId)
           && isValidId(sessionId)
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -491,12 +591,12 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // 9. Recurring weekday templates
+      // 10. Recurring weekday templates
       match /routineTemplates/{dayKey} {
         allow get: if isValidId(userId)
           && isValidDayKey(dayKey)
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -537,12 +637,12 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // 10. One-off date-specific schedule exceptions
+      // 11. One-off date-specific schedule exceptions
       match /scheduleExceptions/{dateISO} {
         allow get: if isValidId(userId)
           && isValidDate(dateISO)
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -562,9 +662,9 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().date == existing().date
+          && incoming().key == existing().key
           && incoming().updatedAt == request.time
           && changedKeys().hasOnly([
-            'key',
             'shortLabel',
             'label',
             'subtitle',
@@ -584,12 +684,12 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // 11. Persistent AI memory entries
+      // 12. Persistent AI memory entries
       match /memory/{memKey} {
         allow get: if isValidId(userId)
           && isValidId(memKey)
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -619,12 +719,12 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // 12. Routine completion check maps
+      // 13. Routine completion check maps
       match /checks/{checkKey} {
         allow get: if isValidId(userId)
           && isValidId(checkKey)
           && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
 
         allow create: if isValidId(userId)
@@ -632,6 +732,7 @@ service cloud.firestore {
           && isVerifiedOwner(userId)
           && hasOwnerDoc(userId)
           && incoming().ownerId == request.auth.uid
+          && checkKey == incoming().date + '_' + incoming().dayKey
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isValidRoutineCheck(incoming());
@@ -650,6 +751,41 @@ service cloud.firestore {
 
         allow delete: if isValidId(userId)
           && isValidId(checkKey)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // 14. Multi-conversation AI chat history
+      match /chatSessions/{sessionId} {
+        allow get: if isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(sessionId)
+          && isVerifiedOwner(userId)
+          && hasOwnerDoc(userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().sessionId == sessionId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidChatSession(incoming());
+
+        allow update: if isValidId(userId)
+          && isValidId(sessionId)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().sessionId == existing().sessionId
+          && incoming().updatedAt == request.time
+          && changedKeys().hasOnly(['title', 'topic', 'updatedAtMs', 'messages', 'updatedAt'])
+          && isValidChatSession(incoming());
+
+        allow delete: if isValidId(userId)
+          && isValidId(sessionId)
           && isVerifiedOwner(userId)
           && existing().ownerId == request.auth.uid;
       }

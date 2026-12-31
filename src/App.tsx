@@ -121,11 +121,20 @@ import {
 import { useFirebaseAuth } from './components/FirebaseProvider';
 import { formatCloudErrorMessage } from './firebase';
 import {
+  clearStoredCloudOwnerUid,
+  getStoredCloudOwnerUid,
+  loadAccountSnapshot,
+  mergeChatSessions,
+  planAccountTransition,
+  setStoredCloudOwnerUid,
+  stashAccountSnapshot,
+} from './utils/accountIsolation';
+import {
   computeSyncFingerprint,
   ensureOwnerDocs,
   pullCloudState,
   pushCloudState,
-  type CloudPullResult,
+  type CloudSnapshotMeta,
 } from './utils/cloudSync';
 
 type PageId =
@@ -1171,12 +1180,15 @@ export default function App() {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string>('');
   const [cloudSyncError, setCloudSyncError] = useState<string>('');
-  const cloudKnownIdsRef = useRef<CloudPullResult['existingIds'] | null>(null);
+  const cloudMetaRef = useRef<CloudSnapshotMeta | null>(null);
   const cloudLastFingerprintRef = useRef<string>('');
   const cloudHydratedUidRef = useRef<string | null>(null);
   const cloudSyncInFlightRef = useRef(false);
+  const cloudSyncPausedAfterClearRef = useRef(false);
   const memoryRef = useRef(memory);
   memoryRef.current = memory;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
 
   const formatSyncTime = () =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1188,31 +1200,88 @@ export default function App() {
         setCloudSyncError('Please verify your Google email address before syncing.');
         return;
       }
+      if (!navigator.onLine) {
+        if (notify) showToast('Offline — will sync when online');
+        return;
+      }
       cloudSyncInFlightRef.current = true;
       setCloudSyncing(true);
       setCloudSyncError('');
       try {
-        await ensureOwnerDocs(activeUser);
-        const pulled = await pullCloudState(activeUser.uid);
-        const mergedState = mergeAppStates(pulled.state, stateRef.current);
-        const mergedMemory: ChatMemory = { ...pulled.memory, ...memoryRef.current };
-        const mergedFp = computeSyncFingerprint(mergedState, mergedMemory);
-        const pulledFp = computeSyncFingerprint(pulled.state, pulled.memory);
+        const previousOwnerUid = getStoredCloudOwnerUid();
+        const transition = planAccountTransition({
+          previousOwnerUid,
+          nextUid: activeUser.uid,
+        });
 
-        let nextIds = pulled.existingIds;
-        if (mergedFp !== pulledFp || !pulled.existingIds.preferences) {
-          nextIds = await pushCloudState(activeUser, mergedState, mergedMemory, pulled.existingIds);
+        let baseState = stateRef.current;
+        let baseMemory = memoryRef.current;
+        let baseSessions = sessionsRef.current;
+
+        if (transition === 'switch_account') {
+          if (previousOwnerUid) {
+            stashAccountSnapshot(previousOwnerUid, {
+              state: stateRef.current,
+              memory: memoryRef.current,
+              sessions: sessionsRef.current,
+            });
+          }
+          const incomingSnapshot = loadAccountSnapshot<ChatMessage>(activeUser.uid);
+          baseState = incomingSnapshot ? incomingSnapshot.state : createEmptyAppState();
+          baseMemory = incomingSnapshot ? incomingSnapshot.memory : {};
+          baseSessions = incomingSnapshot ? incomingSnapshot.sessions : [];
         }
 
-        cloudKnownIdsRef.current = nextIds;
+        await ensureOwnerDocs(activeUser);
+        const pulled = await pullCloudState(activeUser.uid);
+        const mergedState = mergeAppStates(pulled.state, baseState);
+        const mergedMemory: ChatMemory = { ...pulled.memory, ...baseMemory };
+        const mergedSessions = mergeChatSessions<ChatMessage>(
+          pulled.chatSessions as ChatSession<ChatMessage>[],
+          baseSessions
+        );
+
+        const mergedFp = computeSyncFingerprint(mergedState, mergedMemory, mergedSessions);
+        const pulledFp = computeSyncFingerprint(pulled.state, pulled.memory, pulled.chatSessions);
+
+        let nextMeta = pulled.meta;
+        if (
+          mergedFp !== pulledFp ||
+          pulled.meta.preferencesDigest === null ||
+          pulled.meta.examDataDigest === null
+        ) {
+          nextMeta = await pushCloudState(
+            activeUser,
+            mergedState,
+            mergedMemory,
+            mergedSessions,
+            pulled.meta,
+            { allowDeletes: transition === 'same' && !cloudSyncPausedAfterClearRef.current }
+          );
+        }
+
+        setStoredCloudOwnerUid(activeUser.uid);
+        cloudMetaRef.current = nextMeta;
         cloudLastFingerprintRef.current = mergedFp;
         cloudHydratedUidRef.current = activeUser.uid;
+        cloudSyncPausedAfterClearRef.current = false;
 
-        const localFp = computeSyncFingerprint(stateRef.current, memoryRef.current);
-        if (mergedFp !== localFp) {
+        const localFp = computeSyncFingerprint(
+          stateRef.current,
+          memoryRef.current,
+          sessionsRef.current
+        );
+        if (mergedFp !== localFp || transition === 'switch_account') {
           hydrationDoneRef.current = true;
           setState(mergedState);
           setMemory(mergedMemory);
+          setSessions(mergedSessions);
+          if (transition === 'switch_account') {
+            setActiveId(mergedSessions[0]?.id || newSessionId());
+            setConfirmDeleteChatId(null);
+            setChatResetKey((n) => n + 1);
+            setReminderInput(mergedState.reminderTime || '19:00');
+          }
         }
         setCloudLastSyncedAt(formatSyncTime());
         if (notify) showToast('Synced with cloud');
@@ -1231,42 +1300,69 @@ export default function App() {
     if (!cloudAuthReady) return;
     if (!cloudUser) {
       cloudHydratedUidRef.current = null;
-      cloudKnownIdsRef.current = null;
+      cloudMetaRef.current = null;
       cloudLastFingerprintRef.current = '';
+      cloudSyncPausedAfterClearRef.current = false;
       setCloudSyncError('');
       return;
     }
+    if (!isOnline) return;
+    if (cloudSyncPausedAfterClearRef.current) return;
     if (cloudHydratedUidRef.current === cloudUser.uid) return;
     void runInitialCloudSync(cloudUser, false);
+  }, [cloudAuthReady, cloudUser, isOnline, runInitialCloudSync]);
+
+  // Retry initial cloud sync when returning to the foreground while online
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!cloudAuthReady || !cloudUser || !navigator.onLine) return;
+      if (cloudSyncPausedAfterClearRef.current) return;
+      if (cloudHydratedUidRef.current !== cloudUser.uid) {
+        void runInitialCloudSync(cloudUser, false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [cloudAuthReady, cloudUser, runInitialCloudSync]);
 
   // Debounced auto-sync (>= 2000ms) while signed in
   useEffect(() => {
     if (!cloudUser || !cloudUser.emailVerified || !isOnline) return;
+    if (cloudSyncPausedAfterClearRef.current) return;
     if (cloudHydratedUidRef.current !== cloudUser.uid) return;
-    if (!cloudKnownIdsRef.current) return;
+    if (!cloudMetaRef.current) return;
 
-    const currentFp = computeSyncFingerprint(state, memory);
+    const currentFp = computeSyncFingerprint(state, memory, sessions);
     if (currentFp === cloudLastFingerprintRef.current) return;
 
     const timerId = window.setTimeout(async () => {
-      if (cloudSyncInFlightRef.current || !cloudKnownIdsRef.current) return;
+      if (
+        cloudSyncInFlightRef.current ||
+        !cloudMetaRef.current ||
+        cloudSyncPausedAfterClearRef.current
+      ) {
+        return;
+      }
       const latestState = stateRef.current;
       const latestMemory = memoryRef.current;
-      const latestFp = computeSyncFingerprint(latestState, latestMemory);
+      const latestSessions = sessionsRef.current;
+      const latestFp = computeSyncFingerprint(latestState, latestMemory, latestSessions);
       if (latestFp === cloudLastFingerprintRef.current) return;
 
       cloudSyncInFlightRef.current = true;
       setCloudSyncing(true);
       setCloudSyncError('');
       try {
-        const nextIds = await pushCloudState(
+        const nextMeta = await pushCloudState(
           cloudUser,
           latestState,
           latestMemory,
-          cloudKnownIdsRef.current
+          latestSessions,
+          cloudMetaRef.current,
+          { allowDeletes: true }
         );
-        cloudKnownIdsRef.current = nextIds;
+        cloudMetaRef.current = nextMeta;
         cloudLastFingerprintRef.current = latestFp;
         setCloudLastSyncedAt(formatSyncTime());
       } catch (error) {
@@ -1278,11 +1374,12 @@ export default function App() {
     }, 2000);
 
     return () => window.clearTimeout(timerId);
-  }, [cloudUser, isOnline, state, memory]);
+  }, [cloudUser, isOnline, state, memory, sessions]);
 
   const handleCloudSignIn = async () => {
     clearCloudAuthError();
     setCloudSyncError('');
+    cloudSyncPausedAfterClearRef.current = false;
     const signedInUser = await signInCloud();
     if (signedInUser) {
       await runInitialCloudSync(signedInUser, true);
@@ -1291,8 +1388,20 @@ export default function App() {
 
   const handleCloudSignOut = async () => {
     setCloudSyncError('');
+    if (cloudUser) {
+      stashAccountSnapshot(cloudUser.uid, {
+        state: stateRef.current,
+        memory: memoryRef.current,
+        sessions: sessionsRef.current,
+      });
+      setStoredCloudOwnerUid(cloudUser.uid);
+    }
+    cloudHydratedUidRef.current = null;
+    cloudMetaRef.current = null;
+    cloudLastFingerprintRef.current = '';
+    cloudSyncPausedAfterClearRef.current = false;
     await signOutCloud();
-    showToast('Signed out');
+    showToast('Signed out. Offline copy stays on this device.');
   };
 
   const memoryLabel = (key: string): string => {
@@ -2589,7 +2698,14 @@ export default function App() {
     setConfirmDeleteChatId(null);
     setChatResetKey((n) => n + 1);
     setConfirmClearOpen(false);
-    showToast('Local data cleared');
+    if (cloudUser) {
+      cloudSyncPausedAfterClearRef.current = true;
+      cloudLastFingerprintRef.current = '';
+      showToast('Local data cleared. Cloud backup is unchanged.');
+    } else {
+      clearStoredCloudOwnerUid();
+      showToast('Local data cleared');
+    }
   };
 
   const toggleExamChecklistItem = (item: string, checked: boolean) => {
@@ -3807,11 +3923,13 @@ export default function App() {
                     </span>
                     <span className="row-meta">
                       {cloudUser.email || 'Signed in'}
-                      {cloudSyncing
-                        ? ' · Syncing...'
-                        : cloudLastSyncedAt
-                          ? ` · Synced at ${cloudLastSyncedAt}`
-                          : ''}
+                      {!isOnline
+                        ? ' · Offline — will sync when online'
+                        : cloudSyncing
+                          ? ' · Syncing...'
+                          : cloudLastSyncedAt
+                            ? ` · Synced at ${cloudLastSyncedAt}`
+                            : ''}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -3839,7 +3957,7 @@ export default function App() {
                 <div>
                   <span className="row-title">Sign in to back up</span>
                   <span className="row-meta">
-                    Keep tasks, sessions, routine templates, exceptions, and AI memory in sync.
+                    Keep tasks, sessions, routine templates, exceptions, exams, AI memory, and chat history in sync.
                   </span>
                 </div>
                 <button

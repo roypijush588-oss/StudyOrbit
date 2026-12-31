@@ -1,7 +1,10 @@
+import { Capacitor } from '@capacitor/core';
+import { SocialLogin } from '@capgo/capacitor-social-login';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -12,9 +15,13 @@ import {
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { classifyCloudErrorMessage, isQuotaExceededError } from './utils/authErrors';
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const GOOGLE_WEB_CLIENT_ID = firebaseConfig.oAuthClientId;
+
+export { isQuotaExceededError };
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -52,44 +59,8 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function isQuotaExceededError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
-  const msg = error instanceof Error ? error.message : String(error);
-  return (
-    code === 'resource-exhausted' ||
-    msg.toLowerCase().includes('resource-exhausted') ||
-    msg.toLowerCase().includes('quota exceeded')
-  );
-}
-
 export function formatCloudErrorMessage(error: unknown): string {
-  if (isQuotaExceededError(error)) {
-    return `Cloud sync quota reached for today. Your study data stays safely on this device.`;
-  }
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = String((error as { code?: unknown }).code);
-    if (code === 'auth/popup-closed-by-user') return 'Sign-in was canceled.';
-    if (code === 'auth/popup-blocked') return 'Pop-up was blocked. Allow pop-ups to sign in with Google.';
-    if (code === 'auth/network-request-failed') return 'Network unavailable. Check your connection and try again.';
-    if (code === 'permission-denied') return 'Cloud access denied. Make sure your Google email is verified and try again.';
-  }
-  const msg = error instanceof Error ? error.message : 'Unable to reach cloud sync right now.';
-  if (msg.startsWith('{') && msg.includes('operationType')) {
-    try {
-      const parsed = JSON.parse(msg) as Partial<FirestoreErrorInfo>;
-      if (parsed.error && parsed.error.toLowerCase().includes('quota')) {
-        return 'Cloud sync quota reached for today. Your study data stays safely on this device.';
-      }
-      if (parsed.error && parsed.error.toLowerCase().includes('permission')) {
-        return 'Cloud access denied. Make sure your Google email is verified and try again.';
-      }
-      return parsed.error || 'Cloud sync failed. Your data stays safe on this device.';
-    } catch {
-      // fall through
-    }
-  }
-  return msg;
+  return classifyCloudErrorMessage(error, Capacitor.isNativePlatform());
 }
 
 export function handleFirestoreError(
@@ -136,11 +107,54 @@ export async function testConnection(): Promise<void> {
   }
 }
 
+let nativeGoogleInitialized = false;
+
+async function ensureNativeGoogleInit(): Promise<void> {
+  if (nativeGoogleInitialized) return;
+  if (!GOOGLE_WEB_CLIENT_ID) {
+    throw new Error('MISSING_WEB_CLIENT_ID: Google OAuth web client ID is missing.');
+  }
+  await SocialLogin.initialize({
+    google: {
+      webClientId: GOOGLE_WEB_CLIENT_ID,
+      mode: 'online',
+    },
+  });
+  nativeGoogleInitialized = true;
+}
+
 export async function signInWithGoogle(): Promise<User> {
+  if (Capacitor.isNativePlatform()) {
+    await ensureNativeGoogleInit();
+    const res = await SocialLogin.login({
+      provider: 'google',
+      options: {
+        scopes: ['email', 'profile'],
+        style: 'standard',
+        filterByAuthorizedAccounts: false,
+      },
+    });
+    const result = res.result;
+    if (result.responseType !== 'online' || !result.idToken) {
+      throw new Error('Google Sign-In did not return a valid ID token.');
+    }
+    const credential = GoogleAuthProvider.credential(result.idToken);
+    const userCred = await signInWithCredential(auth, credential);
+    return userCred.user;
+  }
+
   const credential = await signInWithPopup(auth, googleProvider);
   return credential.user;
 }
 
 export async function signOutUser(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await ensureNativeGoogleInit();
+      await SocialLogin.logout({ provider: 'google' });
+    } catch {
+      // Best-effort native sign-out so Firebase sign-out always completes offline too.
+    }
+  }
   await signOut(auth);
 }

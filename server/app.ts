@@ -813,7 +813,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
       // A bad server key is a server problem, not the student's request.
       status: 503,
       message:
-        'The server Gemini API key could not be verified. Please verify GEMINI_API_KEY in your deployment environment variables.',
+        'The AI service is temporarily unavailable. Please try again later.',
     };
   }
   if (rawStatus === 429 || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
@@ -900,6 +900,10 @@ const ALLOWED_CORS_ORIGINS = new Set([
   'https://127.0.0.1',
   'http://127.0.0.1',
   'https://studyorbit-six.vercel.app',
+  ...(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
 ]);
 
 const jsonParser = express.json({ limit: '20mb' });
