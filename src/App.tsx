@@ -1215,6 +1215,14 @@ export default function App() {
         await ensureOwnerDocs(activeUser);
         const pulled = await pullCloudState(activeUser.uid);
         const mergedState = mergeAppStates(pulled.state, baseState);
+        if (pulled.meta.preferencesDigest !== null && !hasMeaningfulAppData(baseState)) {
+          mergedState.reminderTime = pulled.state.reminderTime;
+          mergedState.dailyReminderEnabled = pulled.state.dailyReminderEnabled;
+          mergedState.motivationalNotificationsEnabled = pulled.state.motivationalNotificationsEnabled;
+          mergedState.alarmSoundId = pulled.state.alarmSoundId;
+          mergedState.examStartDate = pulled.state.examStartDate;
+          mergedState.examName = pulled.state.examName;
+        }
         const mergedMemory: ChatMemory = { ...pulled.memory, ...baseMemory };
         const mergedSessions = mergeChatSessions<ChatMessage>(
           pulled.chatSessions as ChatSession<ChatMessage>[],

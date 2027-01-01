@@ -103,6 +103,10 @@ public class AlarmReceiver extends BroadcastReceiver {
             String body;
 
             if (AlarmNotificationHelper.ALARM_TYPE_REMINDER.equals(alarmType)) {
+                if (!AlarmStore.isDailyReminderEnabled(context)) {
+                    AlarmNotificationHelper.cancelDailyReminderAlarm(context);
+                    return;
+                }
                 String timeHHmm = AlarmStore.getDailyReminderTime(context);
                 AlarmStore.markDailyReminderFired(context, now);
                 AlarmNotificationHelper.scheduleDailyReminderAlarm(context, timeHHmm);

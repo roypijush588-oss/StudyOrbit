@@ -189,6 +189,10 @@ function withinRateLimit(id: string, res: Response): boolean {
       for (const [key, value] of rateBuckets) {
         if (value.resetAt <= now) rateBuckets.delete(key);
       }
+      if (rateBuckets.size >= 5000) {
+        const oldestKey = rateBuckets.keys().next().value;
+        if (oldestKey !== undefined) rateBuckets.delete(oldestKey);
+      }
     }
     bucket = { count: 0, resetAt: now + RATE_WINDOW_MS };
     rateBuckets.set(id, bucket);
@@ -209,7 +213,7 @@ async function rateLimitAccount(req: Request, res: Response, next: NextFunction)
     next();
     return;
   }
-  const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+  const token = req.headers.authorization?.match(/^\s*Bearer\s+(\S+)\s*$/i)?.[1];
   if (!token) {
     next();
     return;
@@ -674,7 +678,7 @@ function isValidISODate(raw: string): boolean {
 
 function getWeekdayForISO(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number);
-  return WEEKDAY_NAMES[new Date(y, m - 1, d).getDay()] || '';
+  return WEEKDAY_NAMES[new Date(Date.UTC(y, m - 1, d)).getUTCDay()] || '';
 }
 
 function isLikelyPublicExamQuery(text: string): boolean {
@@ -1065,7 +1069,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
 app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
   if (!getGeminiApiKey()) {
     res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured in the server environment.',
+      error: 'The AI service is temporarily unavailable. Please try again later.',
     });
     return;
   }
@@ -1138,7 +1142,7 @@ app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
 app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   if (!getGeminiApiKey()) {
     res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured in the server environment.',
+      error: 'The AI service is temporarily unavailable. Please try again later.',
     });
     return;
   }

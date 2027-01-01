@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import type { ExamItem } from '../data/studySystem';
 import {
@@ -41,16 +41,23 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
   const [startDate, setStartDate] = useState(currentExamStartDate);
   const [editPapers, setEditPapers] = useState(false);
   const [papers, setPapers] = useState<ExamItem[]>(currentExams);
+  const [paperKeys, setPaperKeys] = useState<number[]>(() => currentExams.map((_, idx) => idx + 1));
+  const nextPaperKeyRef = useRef(currentExams.length + 1);
   const [useCustomPapers, setUseCustomPapers] = useState(false);
   const [updateWeeklyRoutine, setUpdateWeeklyRoutine] = useState(true);
   const [addMilestoneTasks, setAddMilestoneTasks] = useState(true);
   const [error, setError] = useState('');
 
+  const replacePapers = (next: ExamItem[]) => {
+    setPapers(next);
+    setPaperKeys(next.map(() => nextPaperKeyRef.current++));
+  };
+
   useEffect(() => {
     if (!open) return;
     setExamName(currentExamName);
     setStartDate(currentExamStartDate);
-    setPapers(currentExams.map((p) => ({ ...p })));
+    replacePapers(currentExams.map((p) => ({ ...p })));
     const defaultSchedule = isValidISODate(currentExamStartDate)
       ? generateExamSchedule(currentExamStartDate)
       : [];
@@ -69,7 +76,9 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
   }, [open, currentExamName, currentExamStartDate, currentExams]);
 
   const previewPapers = useMemo(() => {
-    if (useCustomPapers && papers.length > 0) return papers;
+    if (useCustomPapers && papers.length > 0) {
+      return [...papers].sort((a, b) => a.date.localeCompare(b.date));
+    }
     return isValidISODate(startDate) ? generateExamSchedule(startDate) : [];
   }, [useCustomPapers, papers, startDate]);
 
@@ -97,14 +106,14 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
     setError('');
     if (isValidISODate(nextDate)) {
       const shifted = generateExamSchedule(nextDate);
-      setPapers(shifted);
+      replacePapers(shifted);
       setUseCustomPapers(false);
     }
   };
 
   const handleTogglePaperEdit = () => {
     if (!editPapers && !useCustomPapers && isValidISODate(startDate)) {
-      setPapers(generateExamSchedule(startDate));
+      replacePapers(generateExamSchedule(startDate));
     }
     setEditPapers((prev) => !prev);
   };
@@ -133,11 +142,13 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
         subject: '',
       },
     ]);
+    setPaperKeys((prev) => [...prev, nextPaperKeyRef.current++]);
   };
 
   const handleRemovePaper = (index: number) => {
     setUseCustomPapers(true);
     setPapers((prev) => prev.filter((_, idx) => idx !== index));
+    setPaperKeys((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -148,7 +159,14 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
     }
 
     const cleanedPapers = useCustomPapers
-      ? papers.filter((p) => p.subject.trim() && isValidISODate(p.date))
+      ? papers
+          .filter((p) => p.subject.trim() && isValidISODate(p.date))
+          .map((p) => ({
+            ...p,
+            subject: p.subject.trim(),
+            day: getWeekdayName(p.date),
+          }))
+          .sort((a, b) => a.date.localeCompare(b.date))
       : undefined;
 
     if (useCustomPapers && (!cleanedPapers || cleanedPapers.length === 0)) {
@@ -156,9 +174,11 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
       return;
     }
 
+    const effectiveStartDate = cleanedPapers?.[0]?.date || startDate;
+
     const result = generatePersonalizedPlan({
-      examStartDate: startDate,
-      examName: examName.trim() || `Final Exams ${startDate.slice(0, 4)}`,
+      examStartDate: effectiveStartDate,
+      examName: examName.trim() || `Final Exams ${effectiveStartDate.slice(0, 4)}`,
       todayISO,
       customExams: cleanedPapers,
       includeMilestoneTasks: addMilestoneTasks,
@@ -254,7 +274,7 @@ export const ExamPlanModal: React.FC<ExamPlanModalProps> = ({
           {editPapers ? (
             <div className="exam-plan-papers-edit">
               {papers.map((paper, idx) => (
-                <div key={idx} className="exam-plan-paper-row">
+                <div key={paperKeys[idx] ?? idx} className="exam-plan-paper-row">
                   <input
                     type="date"
                     value={paper.date}

@@ -150,7 +150,7 @@ const sanitizeSessions = (raw: unknown): FocusSession[] => {
     if (!date) continue;
     const minutes =
       typeof item.minutes === 'number' && Number.isFinite(item.minutes) && item.minutes >= 0
-        ? Math.round(item.minutes)
+        ? Math.min(1440, Math.round(item.minutes))
         : 0;
     if (minutes <= 0) continue;
     list.push({
@@ -771,7 +771,7 @@ export const mergeAppStates = (base: AppState, extra: AppState): AppState => {
 
   const sessionMap = new Map<string, FocusSession>();
   for (const s of [...base.sessions, ...extra.sessions]) {
-    sessionMap.set(`${s.date}|${s.at}|${s.subject}|${s.minutes}`, s);
+    sessionMap.set(`${s.date}|${s.at}|${s.subject}|${s.minutes}|${s.topic}`, s);
   }
 
   const routineChecks: Record<string, Record<string, boolean>> = { ...base.routineChecks };

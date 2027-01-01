@@ -480,11 +480,11 @@ export async function pullCloudState(uid: string): Promise<CloudPullResult> {
 class ChunkedBatchWriter {
   private batch: WriteBatch = writeBatch(db);
   private ops = 0;
-  private commits: Promise<void>[] = [];
+  private queuedBatches: WriteBatch[] = [];
 
   private ensureRoom(): void {
     if (this.ops >= MAX_BATCH_OPS) {
-      this.commits.push(this.batch.commit());
+      this.queuedBatches.push(this.batch);
       this.batch = writeBatch(db);
       this.ops = 0;
     }
@@ -510,12 +510,14 @@ class ChunkedBatchWriter {
 
   async flush(): Promise<void> {
     if (this.ops > 0) {
-      this.commits.push(this.batch.commit());
+      this.queuedBatches.push(this.batch);
+      this.batch = writeBatch(db);
       this.ops = 0;
     }
-    if (this.commits.length > 0) {
-      await Promise.all(this.commits);
+    for (const queued of this.queuedBatches) {
+      await queued.commit();
     }
+    this.queuedBatches = [];
   }
 }
 
