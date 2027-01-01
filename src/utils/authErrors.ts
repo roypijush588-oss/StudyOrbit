@@ -229,7 +229,9 @@ export function classifyCloudError(error: unknown, isNative = false): Classified
     }
   }
 
-  // 10. Genuine user cancellation (checked strictly and AFTER config/reauth/network/token errors)
+  // 10. Genuine user cancellation (checked strictly and AFTER config/reauth/network/token errors).
+  //     Note: On Android debug builds, Credential Manager can also throw USER_CANCELLED right after
+  //     picking an account when the installed APK's SHA-1 or Android OAuth client is missing.
   if (
     code === 'USER_CANCELLED' ||
     lowerCode === 'auth/popup-closed-by-user' ||
@@ -238,7 +240,9 @@ export function classifyCloudError(error: unknown, isNative = false): Classified
   ) {
     return {
       kind: 'cancelled',
-      message: 'Sign-in was canceled.',
+      message: isNative
+        ? "Sign-in was canceled. If the Google picker closed immediately or failed after choosing an account, register this APK's SHA-1 fingerprint for com.madhyamikfocus.app in Firebase Console / Google Cloud."
+        : 'Sign-in was canceled.',
     };
   }
 

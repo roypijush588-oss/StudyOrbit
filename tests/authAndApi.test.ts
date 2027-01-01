@@ -10,9 +10,12 @@ import {
 } from '../src/utils/authErrors.ts';
 
 test('classifyCloudError never mislabels OAuth config, reauth, no-credential, or network errors as canceled', () => {
-  // Real cancellation
+  // Real cancellation (native adds SHA-1 hint because debug builds also return USER_CANCELLED on mismatch)
   assert.equal(classifyCloudError({ code: 'USER_CANCELLED', message: 'Google Sign-In cancelled by user' }, true).kind, 'cancelled');
-  assert.equal(classifyCloudErrorMessage({ code: 'USER_CANCELLED' }, true), 'Sign-in was canceled.');
+  const nativeCancelledMsg = classifyCloudErrorMessage({ code: 'USER_CANCELLED' }, true);
+  assert.match(nativeCancelledMsg, /canceled/i);
+  assert.match(nativeCancelledMsg, /SHA-1/i);
+  assert.match(nativeCancelledMsg, /com\.madhyamikfocus\.app/);
   assert.equal(classifyCloudErrorMessage({ code: 'auth/popup-closed-by-user' }, false), 'Sign-in was canceled.');
 
   // Config error even if message contains "cancelled"/"canceled"
@@ -130,4 +133,10 @@ test('Android Google Sign-In uses default OIDC scopes and removes unrelated Plan
   assert.match(firebaseSrc, /signInWithCredential\(auth,\s*credential\)/);
   assert.equal(fs.existsSync('.github/workflows/planx-apk.yml'), false);
   assert.equal(fs.existsSync('.github/workflows/build-apk.yml'), true);
+  const workflow = fs.readFileSync('.github/workflows/build-apk.yml', 'utf8');
+  assert.match(workflow, /run:\s*npm ci/);
+  assert.match(workflow, /ANDROID_DEBUG_KEYSTORE_BASE64/);
+  assert.match(workflow, /print-certs|printcert/);
+  assert.match(workflow, /GITHUB_STEP_SUMMARY/);
+  assert.match(firebaseSrc, /elapsedMs:\s*Date\.now\(\)\s*-\s*startedAt/);
 });

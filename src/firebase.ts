@@ -154,6 +154,7 @@ async function ensureNativeGoogleInit(): Promise<void> {
 
 export async function signInWithGoogle(): Promise<User> {
   if (Capacitor.isNativePlatform()) {
+    const startedAt = Date.now();
     try {
       await ensureNativeGoogleInit();
       const res = await SocialLogin.login({
@@ -182,6 +183,7 @@ export async function signInWithGoogle(): Promise<User> {
         platform: Capacitor.getPlatform(),
         kind: classified.kind,
         code,
+        elapsedMs: Date.now() - startedAt,
         clientIdSuffix: GOOGLE_WEB_CLIENT_ID ? GOOGLE_WEB_CLIENT_ID.slice(-28) : 'missing',
         message: msg.slice(0, 300),
       });
