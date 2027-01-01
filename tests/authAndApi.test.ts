@@ -150,6 +150,16 @@ test('Android Google Sign-In uses default OIDC scopes and removes unrelated Plan
   assert.match(workflow, /GITHUB_STEP_SUMMARY/);
   assert.match(workflow, /if:\s*always\(\)[\s\S]*rm -f "\$HOME\/\.android\/debug\.keystore"/);
   assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /:app:signingReport/);
   assert.match(workflow, /actions\/upload-artifact@v4/);
+  assert.ok(workflow.indexOf('Verify APK signing certificate matches permanent keystore') < workflow.indexOf('Upload Debug APK artifact'));
+
+  const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+  assert.match(gradle, /signingConfigs\s*\{[\s\S]*debug\s*\{[\s\S]*System\.getProperty\("user\.home"\)\s*\+\s*"\/\.android\/debug\.keystore"/);
+  assert.match(gradle, /storePassword\s+"android"/);
+  assert.match(gradle, /keyAlias\s+"androiddebugkey"/);
+  assert.match(gradle, /keyPassword\s+"android"/);
+  assert.match(gradle, /storeType\s+"JKS"/);
+  assert.match(gradle, /buildTypes\s*\{[\s\S]*debug\s*\{[\s\S]*signingConfig\s+signingConfigs\.debug/);
   assert.match(firebaseSrc, /elapsedMs:\s*Date\.now\(\)\s*-\s*startedAt/);
 });

@@ -118,6 +118,68 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
+      - name: Verify Gradle debug signing report
+        working-directory: android
+        env:
+          EXPECTED_SHA1: ${{ steps.keystore.outputs.sha1 }}
+          EXPECTED_SHA256: ${{ steps.keystore.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$HOME/.android/debug.keystore"
+          if [ ! -s "$KEYSTORE_PATH" ] || [ ! -r "$KEYSTORE_PATH" ]; then
+            echo "::error::Persistent debug keystore is missing at ~/.android/debug.keystore. Refusing to continue."
+            exit 1
+          fi
+
+          echo "HOME=$HOME"
+          echo "ANDROID_USER_HOME=${ANDROID_USER_HOME:-<unset>}"
+          echo "ANDROID_SDK_HOME=${ANDROID_SDK_HOME:-<unset>}"
+          echo "ANDROID_PREFS_ROOT=${ANDROID_PREFS_ROOT:-<unset>}"
+          echo "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-<unset>}"
+
+          REPORT="$(./gradlew :app:signingReport --no-daemon --console=plain)"
+          DEBUG_BLOCK="$(printf '%s\n' "$REPORT" | awk '
+            /^Variant: debug$/ { in_block=1; print; next }
+            in_block && /^----------$/ { exit }
+            in_block { print }
+          ')"
+
+          if [ -z "$DEBUG_BLOCK" ]; then
+            echo "::error::Could not find 'Variant: debug' section in Gradle signingReport."
+            exit 1
+          fi
+
+          printf '%s\n' "$DEBUG_BLOCK"
+
+          REPORT_STORE="$(printf '%s\n' "$DEBUG_BLOCK" | awk -F': ' '/^Store:/{print $2; exit}' | sed 's/[[:space:]]*$//')"
+          REPORT_ALIAS="$(printf '%s\n' "$DEBUG_BLOCK" | awk -F': ' '/^Alias:/{print $2; exit}' | tr -d '[:space:]')"
+          REPORT_SHA1="$(printf '%s\n' "$DEBUG_BLOCK" | awk -F': ' '/^SHA1:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+          REPORT_SHA256="$(printf '%s\n' "$DEBUG_BLOCK" | awk -F': ' '/^SHA-256:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+
+          RESOLVED_EXPECTED="$(readlink -f "$KEYSTORE_PATH")"
+          RESOLVED_ACTUAL="$(readlink -f "$REPORT_STORE" 2>/dev/null || printf '%s' "$REPORT_STORE")"
+
+          if [ "$RESOLVED_ACTUAL" != "$RESOLVED_EXPECTED" ]; then
+            echo "::error::Gradle debug signingConfig Store ($REPORT_STORE) does not match restored keystore ($KEYSTORE_PATH)."
+            exit 1
+          fi
+
+          if [ "$REPORT_ALIAS" != "androiddebugkey" ]; then
+            echo "::error::Gradle debug signingConfig Alias ($REPORT_ALIAS) does not match expected 'androiddebugkey'."
+            exit 1
+          fi
+
+          if [ "$REPORT_SHA1" != "$EXPECTED_SHA1" ] || [ "$REPORT_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Gradle signingReport fingerprints do not match restored keystore."
+            echo "Expected SHA-1: $EXPECTED_SHA1"
+            echo "Report   SHA-1: $REPORT_SHA1"
+            echo "Expected SHA-256: $EXPECTED_SHA256"
+            echo "Report   SHA-256: $REPORT_SHA256"
+            exit 1
+          fi
+
+          echo "Verified: Gradle debug signing configuration points to ~/.android/debug.keystore with matching SHA-1 and SHA-256."
+
       - name: Build Debug APK with Gradle
         working-directory: android
         run: |
@@ -125,10 +187,6 @@ jobs:
           KEYSTORE_PATH="$HOME/.android/debug.keystore"
           if [ ! -s "$KEYSTORE_PATH" ] || [ ! -r "$KEYSTORE_PATH" ]; then
             echo "::error::Persistent debug keystore is missing at ~/.android/debug.keystore. Refusing to let Gradle generate a temporary key."
-            exit 1
-          fi
-          if [ -n "${ANDROID_USER_HOME:-}" ] && [ "$ANDROID_USER_HOME" != "$HOME/.android" ]; then
-            echo "::error::ANDROID_USER_HOME ($ANDROID_USER_HOME) differs from ~/.android; Gradle would not use the restored keystore."
             exit 1
           fi
           ./gradlew assembleDebug --no-daemon
