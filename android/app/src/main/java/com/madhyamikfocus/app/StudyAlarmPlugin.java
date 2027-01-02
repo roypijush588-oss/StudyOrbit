@@ -28,6 +28,8 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
@@ -444,6 +446,82 @@ public class StudyAlarmPlugin extends Plugin {
         JSObject ret = buildStatePayload(context);
         ret.put("picked", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void saveBackupFile(PluginCall call) {
+        String rawFilename = call.getString("filename", "studyorbit-backup.json");
+        String safeFilename = rawFilename != null
+            ? rawFilename.replaceAll("[^A-Za-z0-9._-]", "_")
+            : "studyorbit-backup.json";
+        if (safeFilename.isEmpty()) {
+            safeFilename = "studyorbit-backup.json";
+        }
+        String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("saved", false);
+            ret.put("error", "Backup data is empty.");
+            call.resolve(ret);
+            return;
+        }
+
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, safeFilename);
+
+        try {
+            startActivityForResult(call, intent, "saveBackupFileCallback");
+        } catch (RuntimeException e) {
+            JSObject ret = new JSObject();
+            ret.put("saved", false);
+            ret.put("error", "No file saver available on this device.");
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void saveBackupFileCallback(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result != null ? result.getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("saved", false);
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri targetUri = data.getData();
+        String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("saved", false);
+            ret.put("error", "Backup content was lost before saving.");
+            call.resolve(ret);
+            return;
+        }
+
+        try (OutputStream out = getContext().getContentResolver().openOutputStream(targetUri, "wt")) {
+            if (out == null) {
+                JSObject ret = new JSObject();
+                ret.put("saved", false);
+                ret.put("error", "Could not open the selected destination for writing.");
+                call.resolve(ret);
+                return;
+            }
+            out.write(content.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            JSObject ret = new JSObject();
+            ret.put("saved", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("saved", false);
+            ret.put("error", "Could not write the backup file to the chosen location.");
+            call.resolve(ret);
+        }
     }
 
     @PluginMethod

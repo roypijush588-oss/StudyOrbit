@@ -77,7 +77,6 @@ import {
   loadInitialAppState,
   loadTimerStateFromIndexedDB,
   mergeAppStates,
-  normalizeAppState,
   requestPersistentBrowserStorage,
   saveAppStateToIndexedDB,
   saveAppStateToLocalStorage,
@@ -101,6 +100,7 @@ import {
   requestNativeBatteryOptimizationExemption,
   requestNativeExactAlarmPermission,
   requestNativeNotificationPermission,
+  saveNativeBackupFile,
   scheduleNativeDailyReminder,
   scheduleNativeFocusTimer,
   scheduleNativeTestAlarm,
@@ -110,6 +110,13 @@ import {
   subscribeNativeAlarmEvents,
   syncNativeTaskReminders,
 } from './utils/nativeAlarm';
+import {
+  BackupSummary,
+  exportBackupJson,
+  formatBackupSummary,
+  parseAndValidateBackup,
+  serializeBackupData,
+} from './utils/backup';
 import {
   DEMO_ALARM_SOUNDS,
   getAlarmSoundDisplayName,
@@ -2252,8 +2259,22 @@ export default function App() {
     setRemainingSec(total);
   };
 
-  // Clear data confirmation modal
+  // Clear data confirmation modal & backup/restore UI state
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [dataActionError, setDataActionError] = useState('');
+  const [pendingRestore, setPendingRestore] = useState<{
+    filename: string;
+    state: AppState;
+    summary: BackupSummary;
+    exportedAt?: string;
+  } | null>(null);
+  const [manualBackup, setManualBackup] = useState<{
+    filename: string;
+    json: string;
+    reason: string;
+  } | null>(null);
 
   // Derived metrics (empty until user asks AI or adds a plan)
   const effectiveExams = useMemo(
@@ -2621,39 +2642,162 @@ export default function App() {
         ? 'Paused'
         : 'Scroll to set hours, minutes & seconds';
 
-  const exportData = () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'studyorbit-backup.json';
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('Backup file downloaded');
+  const exportData = async () => {
+    if (exportingBackup) return;
+    setDataActionError('');
+    setExportingBackup(true);
+    try {
+      const backup = serializeBackupData(state);
+      const result = await exportBackupJson(
+        backup.json,
+        backup.filename,
+        nativeAndroid ? saveNativeBackupFile : null
+      );
+
+      if (result.cancelled) {
+        showToast('Backup export canceled');
+        return;
+      }
+
+      if (result.saved) {
+        showToast(
+          result.method === 'native'
+            ? 'Backup file saved'
+            : result.method === 'share'
+              ? 'Backup file shared'
+              : 'Backup file downloaded'
+        );
+        return;
+      }
+
+      const message =
+        result.error || 'Could not start an automatic download. Copy the backup JSON below.';
+      setDataActionError(message);
+      setManualBackup({
+        filename: backup.filename,
+        json: backup.json,
+        reason: message,
+      });
+      showToast('Automatic download unavailable — copy backup manually');
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? `Failed to export backup: ${error.message}`
+          : 'Failed to export backup. Please try again.';
+      setDataActionError(message);
+      showToast(message);
+    } finally {
+      setExportingBackup(false);
+    }
+  };
+
+  const handleCopyManualBackup = async () => {
+    if (!manualBackup) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(manualBackup.json);
+        showToast('Backup JSON copied to clipboard');
+        return;
+      }
+      throw new Error('Clipboard API unavailable');
+    } catch {
+      const area = document.getElementById('manualBackupJsonText') as HTMLTextAreaElement | null;
+      if (area) {
+        area.focus();
+        area.select();
+        showToast('Select and copy the highlighted backup JSON');
+      } else {
+        showToast('Could not copy automatically. Select the text below.');
+      }
+    }
+  };
+
+  const openRestorePicker = () => {
+    if (restoringBackup) return;
+    setDataActionError('');
+    if (importInputRef.current) {
+      importInputRef.current.value = '';
+      importInputRef.current.click();
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
+
+    setDataActionError('');
+    setRestoringBackup(true);
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      const restored = normalizeAppState(parsed);
-      if (!restored) {
-        showToast('Invalid backup file. Choose a StudyOrbit JSON export.');
+      const parsed = parseAndValidateBackup(text);
+      if (!parsed.ok) {
+        setDataActionError(parsed.error);
+        showToast(parsed.error);
         return;
       }
+
+      setPendingRestore({
+        filename: file.name || 'studyorbit-backup.json',
+        state: parsed.state,
+        summary: parsed.summary,
+        ...(parsed.exportedAt ? { exportedAt: parsed.exportedAt } : {}),
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? `Could not read that backup file: ${error.message}`
+          : 'Could not read that JSON backup file.';
+      setDataActionError(message);
+      showToast(message);
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  const confirmRestoreBackup = () => {
+    if (!pendingRestore) return;
+    const { state: restored, summary } = pendingRestore;
+    try {
       hydrationDoneRef.current = true;
-      saveAppStateToLocalStorage(restored);
+      cloudSyncPausedAfterClearRef.current = false;
+      const savedLocal = saveAppStateToLocalStorage(restored);
       void saveAppStateToIndexedDB(restored);
       setState(restored);
       setReminderInput(restored.reminderTime || '19:00');
-      showToast('Study progress restored from backup');
-    } catch {
-      showToast('Could not read that JSON backup file');
+      setDataActionError('');
+      setPendingRestore(null);
+
+      if (nativeAndroid) {
+        void scheduleNativeDailyReminder({
+          time: restored.reminderTime || '19:00',
+          enabled: restored.dailyReminderEnabled !== false,
+        });
+        void setNativeMotivationalEnabled(restored.motivationalNotificationsEnabled !== false);
+        void setNativeAlarmSound({
+          soundId: restored.alarmSoundId || 'classic_chime',
+          customUri: restored.customAlarmSoundUri || '',
+          customLabel: restored.customAlarmSoundLabel || '',
+        });
+      }
+
+      if (!savedLocal) {
+        const msg = 'Restored in memory, but device storage is full. Free up space to keep changes.';
+        setDataActionError(msg);
+        showToast(msg);
+        return;
+      }
+
+      showToast(`Restored ${formatBackupSummary(summary)}`);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? `Failed to apply backup: ${error.message}`
+          : 'Failed to restore backup data.';
+      setDataActionError(message);
+      showToast(message);
+      setPendingRestore(null);
     }
   };
 
@@ -4003,15 +4147,36 @@ export default function App() {
                 <span className="row-title">Export a backup</span>
                 <span className="row-meta">Download your study data as a JSON file.</span>
               </div>
-              <button type="button" className="btn" onClick={exportData}>Export data</button>
+              <button
+                type="button"
+                className="btn"
+                onClick={exportData}
+                disabled={exportingBackup}
+              >
+                {exportingBackup ? 'Exporting…' : 'Export data'}
+              </button>
             </div>
             <div className="setting">
               <div>
                 <span className="row-title">Restore a backup</span>
                 <span className="row-meta">Import a StudyOrbit JSON backup file.</span>
               </div>
-              <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" aria-label="Restore backup JSON file" onChange={handleImportFile} />
-              <button type="button" className="btn" onClick={() => importInputRef.current?.click()}>Restore data</button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json,text/json,text/plain"
+                className="hidden"
+                aria-label="Restore backup JSON file"
+                onChange={handleImportFile}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={openRestorePicker}
+                disabled={restoringBackup}
+              >
+                {restoringBackup ? 'Reading…' : 'Restore data'}
+              </button>
             </div>
             <div className="setting">
               <div>
@@ -4020,6 +4185,11 @@ export default function App() {
               </div>
               <button type="button" className="btn danger" onClick={() => setConfirmClearOpen(true)}>Clear data</button>
             </div>
+            {dataActionError && (
+              <p className="fine" role="alert">
+                {dataActionError}
+              </p>
+            )}
           </div>
         </section>
       </main>
@@ -4115,6 +4285,69 @@ export default function App() {
             <p>{nativeOverlayAlarm.body}</p>
             <div className="actions">
               <button type="button" className="btn primary" onClick={stopTimerAlarm}>Dismiss alarm</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingRestore && (
+        <div
+          className="confirm-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restoreBackupTitle"
+          onClick={(e) => { if (e.target === e.currentTarget) setPendingRestore(null); }}
+        >
+          <div className="confirm-modal">
+            <h2 id="restoreBackupTitle">Restore backup?</h2>
+            <p>
+              Importing <strong>{pendingRestore.filename}</strong> will replace your current local study data with:
+            </p>
+            <p className="fine">
+              {formatBackupSummary(pendingRestore.summary)}
+              {pendingRestore.exportedAt
+                ? ` · Exported ${new Date(pendingRestore.exportedAt).toLocaleDateString()}`
+                : ''}
+            </p>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={confirmRestoreBackup}>
+                Restore backup
+              </button>
+              <button type="button" className="btn" onClick={() => setPendingRestore(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {manualBackup && (
+        <div
+          className="confirm-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manualBackupTitle"
+          onClick={(e) => { if (e.target === e.currentTarget) setManualBackup(null); }}
+        >
+          <div className="confirm-modal">
+            <h2 id="manualBackupTitle">Save backup manually</h2>
+            <p>{manualBackup.reason}</p>
+            <div className="field">
+              <label htmlFor="manualBackupJsonText">{manualBackup.filename}</label>
+              <textarea
+                id="manualBackupJsonText"
+                readOnly
+                rows={7}
+                value={manualBackup.json}
+              />
+            </div>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={handleCopyManualBackup}>
+                Copy backup JSON
+              </button>
+              <button type="button" className="btn" onClick={() => setManualBackup(null)}>
+                Close
+              </button>
             </div>
           </div>
         </div>

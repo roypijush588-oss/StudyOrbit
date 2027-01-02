@@ -89,6 +89,10 @@ interface StudyAlarmPluginInterface {
   }): Promise<{ playing: boolean }>;
   stopPreviewSound(): Promise<{ playing: boolean }>;
   pickDeviceAlarmSound(): Promise<NativeAlarmState>;
+  saveBackupFile(options: {
+    filename: string;
+    content: string;
+  }): Promise<{ saved: boolean; cancelled?: boolean; error?: string }>;
   addListener(
     eventName: 'alarmEvent' | 'alarmStateSynced',
     listenerFunc: (state: NativeAlarmState) => void
@@ -281,6 +285,18 @@ export const pickNativeDeviceAlarmSound = async (): Promise<NativeAlarmState | n
   if (!isNativeAndroid()) return null;
   try {
     return await StudyAlarm.pickDeviceAlarmSound();
+  } catch {
+    return null;
+  }
+};
+
+export const saveNativeBackupFile = async (
+  filename: string,
+  content: string
+): Promise<{ saved: boolean; cancelled?: boolean; error?: string } | null> => {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await StudyAlarm.saveBackupFile({ filename, content });
   } catch {
     return null;
   }
