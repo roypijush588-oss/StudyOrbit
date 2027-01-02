@@ -227,13 +227,10 @@ export const previewWebAlarmSound = (
 
   try {
     const audio = new Audio(option.wavUrl);
-    activeAudioEl = audio;
-    audio.onended = () => {
-      if (activeAudioEl !== audio) return;
-      finish();
-    };
-    audio.onerror = () => {
-      if (activeAudioEl !== audio) return;
+    let fellBack = false;
+    const fallbackToSynth = () => {
+      if (fellBack || activeAudioEl !== audio) return;
+      fellBack = true;
       if (previewStopTimer !== null) {
         window.clearTimeout(previewStopTimer);
         previewStopTimer = null;
@@ -241,11 +238,14 @@ export const previewWebAlarmSound = (
       playSynthAlarmPhrase(option.id);
       previewStopTimer = window.setTimeout(finish, 2200);
     };
-    previewStopTimer = window.setTimeout(finish, 3600);
-    void audio.play().catch(() => {
+    activeAudioEl = audio;
+    audio.onended = () => {
       if (activeAudioEl !== audio) return;
-      playSynthAlarmPhrase(option.id);
-    });
+      finish();
+    };
+    audio.onerror = fallbackToSynth;
+    previewStopTimer = window.setTimeout(finish, 3600);
+    void audio.play().catch(fallbackToSynth);
   } catch {
     playSynthAlarmPhrase(option.id);
     previewStopTimer = window.setTimeout(finish, 2200);
@@ -257,15 +257,17 @@ export const playWebAlarmCycle = (
   audioCtxRef: { current: AudioContext | null }
 ): void => {
   const option = getDemoSoundOption(soundId);
+  let fellBack = false;
+  const fallbackToSynth = () => {
+    if (fellBack) return;
+    fellBack = true;
+    playSynthAlarmPhrase(option.id, audioCtxRef);
+  };
   try {
     const audio = new Audio(option.wavUrl);
-    audio.onerror = () => {
-      playSynthAlarmPhrase(option.id, audioCtxRef);
-    };
-    void audio.play().catch(() => {
-      playSynthAlarmPhrase(option.id, audioCtxRef);
-    });
+    audio.onerror = fallbackToSynth;
+    void audio.play().catch(fallbackToSynth);
   } catch {
-    playSynthAlarmPhrase(option.id, audioCtxRef);
+    fallbackToSynth();
   }
 };

@@ -76,3 +76,22 @@ test('mergeAppStates preserves distinct-topic sessions at the same timestamp and
     ['Algebra', 'Geometry']
   );
 });
+
+test('normalizeAppState constrains task id to valid integer range and caps duration at 1440', () => {
+  const normalized = normalizeAppState({
+    tasks: [
+      { id: 0, date: '2026-12-01', subject: 'Math', title: 'Zero ID', duration: 2000, done: false },
+      { id: 12.5, date: '2026-12-01', subject: 'Math', title: 'Float ID', duration: 45, done: false },
+      { id: 999, date: '2026-12-01', subject: 'Physics', title: 'Valid ID', duration: 30, done: true },
+    ],
+  });
+
+  assert.ok(normalized);
+  assert.equal(normalized.tasks.length, 3);
+  for (const task of normalized.tasks) {
+    assert.ok(Number.isInteger(task.id) && task.id >= 1 && task.id <= 9999999999999);
+    assert.ok(task.duration >= 1 && task.duration <= 1440);
+  }
+  assert.equal(normalized.tasks[0].duration, 1440);
+  assert.equal(normalized.tasks[2].id, 999);
+});

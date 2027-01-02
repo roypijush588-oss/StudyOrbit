@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { currentSlotIndex, formatDayText, orderPlanDays, startDayIndex, studyMinutes } from '../src/utils/planDays.ts';
+import { clockMinutes, currentSlotIndex, formatDayText, orderPlanDays, startDayIndex, studyMinutes } from '../src/utils/planDays.ts';
+import { generatePersonalizedPlan } from '../src/utils/examPlan.ts';
 import type { DayPlanData } from '../src/data/studySystem.ts';
 
 const day = (key: DayPlanData['key'], extra: Partial<DayPlanData> = {}): DayPlanData => ({
@@ -38,4 +39,26 @@ test('finds the block running now', () => {
 
 test('writes a day as shareable text', () => {
   assert.match(formatDayText(day('monday')), /^monday · Math\n4:00 AM – 5:00 AM  Wake\n/);
+});
+
+test('clockMinutes rejects out-of-range hours and minutes', () => {
+  assert.equal(clockMinutes('12:00 AM'), 0);
+  assert.equal(clockMinutes('12:00 PM'), 720);
+  assert.equal(clockMinutes('23:59'), 1439);
+  assert.equal(clockMinutes('25:99'), null);
+  assert.equal(clockMinutes('12:60'), null);
+  assert.equal(clockMinutes('13:00 PM'), null);
+  assert.equal(clockMinutes('0:30 AM'), null);
+});
+
+test('generatePersonalizedPlan falls back cleanly when todayISO is invalid', () => {
+  const plan = generatePersonalizedPlan({
+    todayISO: 'not-a-date',
+    examStartDate: '2027-03-02',
+    examName: 'Test Exam',
+    includeMilestoneTasks: true,
+  });
+  assert.ok(plan.phases.length > 0);
+  assert.ok(plan.phases.every((p) => !p.period.includes('NaN')));
+  assert.ok(plan.milestoneTasks.every((t) => /^\d{4}-\d{2}-\d{2}$/.test(t.date)));
 });

@@ -147,4 +147,72 @@ test('reads a memory block the model mislabelled as json', async () => {
   const out = await chat({});
   assert.equal(out.reply, 'Ok.');
   assert.deepEqual(out.memoryUpdate.set, { wake_time: '4:00 AM' });
+
+  replyText = 'Got it.\n```json\n{"set":{"Wake Time":"4:30 AM","bedtime":"10:30 PM",},"remove":["wake_time"],}\n```';
+  const out2 = await chat({});
+  assert.equal(out2.reply, 'Got it.');
+  assert.deepEqual(out2.memoryUpdate, {
+    set: { wake_time: '4:30 AM', bed_time: '10:30 PM' },
+    remove: [],
+  });
 });
+
+test('uses medium thinking on gemini-helium and passes full live app context', async () => {
+  replyText = 'Noted.';
+  await chat({
+    todayISO: '2027-01-02',
+    scheduleExceptions: {
+      '2027-01-03': {
+        primaryFocus: 'Holiday mock test',
+        slots: [{ start: '8:00 AM', end: '11:00 AM', title: 'Full Math mock' }],
+      },
+    },
+    examContext: {
+      examName: 'Madhyamik 2027',
+      examStartDate: '2027-02-02',
+      daysLeft: 31,
+      secondaryExams: [{ title: 'Physics Unit Test', date: '2027-01-08', subject: 'Physics', syllabus: 'Optics' }],
+    },
+    upcomingTasks: [{ date: '2027-01-02', time: '18:00', subject: 'Math', title: 'Finish trigonometry', done: false }],
+    recentSessions: [{ date: '2027-01-01', subject: 'Physics', topic: 'Lens formula', minutes: 45 }],
+    recentChats: [{ title: 'Old chat', topic: 'Sleep schedule', summary: 'Agreed on 4 AM wake time' }],
+  });
+  const body = JSON.parse(sent);
+  assert.equal(body.generation_config.thinking_level, 'medium');
+  assert.match(body.system_instruction, /Holiday mock test/);
+  assert.match(body.system_instruction, /Physics Unit Test/);
+  assert.match(body.system_instruction, /Finish trigonometry/);
+  assert.match(body.system_instruction, /Lens formula/);
+  assert.match(body.system_instruction, /Agreed on 4 AM wake time/);
+});
+
+test('enables web search for Bengali/Banglish exam queries and short follow-ups', async () => {
+  replyText = 'Checking official dates.';
+  const out = await chat({
+    researchMode: 'auto',
+    messages: [
+      { role: 'user', text: 'মাধ্যমিক পরীক্ষার রুটিন কবে বেরোবে?' },
+      { role: 'assistant', text: 'আমি খুঁজে দেখছি।' },
+      { role: 'user', text: 'তারিখটা আবার দেখো' },
+    ],
+  });
+  assert.equal(out.searchUsed, true);
+  const body = JSON.parse(sent);
+  assert.deepEqual(body.tools, [{ type: 'google_search' }]);
+});
+
+test('keeps multiple date-specific exam days on the same weekday and warns on truncated plans', async () => {
+  replyText = 'Exam plan ready.\n```exam-plan-json\n{"examName":"Finals","examStartDate":"2027-01-04","exams":[{"date":"2027-01-04","subject":"Math"}],"days":[{"date":"2027-01-04","slots":[{"start":"8:00 AM","title":"Math"}]},{"date":"2027-01-11","slots":[{"start":"8:00 AM","title":"Physics"},],},]}\n```';
+  const examOut = await chat({});
+  assert.equal(examOut.examPlanProposal.days.length, 2);
+  assert.deepEqual(
+    examOut.examPlanProposal.days.map((d: any) => d.date),
+    ['2027-01-04', '2027-01-11']
+  );
+
+  replyText = 'Here is your updated plan:\n```routine-json\n{"days":[{"key":"monday","slots":[{"start":"6:00 AM","title":"Math"';
+  const broken = await chat({});
+  assert.equal(broken.routineProposal, null);
+  assert.match(broken.verificationNotice, /Retry/i);
+});
+

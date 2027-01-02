@@ -26,4 +26,23 @@ test('cloud sync keeps this device chat notes', () => {
     [{ id: 'c', title: 't', updatedAt: 5, messages: [msg] }]
   );
   assert.equal(merged.summary, 'notes');
+
+  const [mergedNewerBase] = mergeChatSessions(
+    [{ id: 'c', title: 't', updatedAt: 10, messages: [msg] }],
+    [{ id: 'c', title: 't', summary: 'local notes', topic: 'Optics', updatedAt: 5, messages: [msg] }]
+  );
+  assert.equal(mergedNewerBase.summary, 'local notes');
+  assert.equal(mergedNewerBase.topic, 'Optics');
 });
+
+test('normalizes alias and Bengali memory keys and lets set override remove', () => {
+  let memory = applyMemoryUpdate({}, { set: { 'Wake Time': '5:00 AM', bedtime: '11:00 PM', 'ক্লাস': '10' } });
+  assert.deepEqual(memory, { wake_time: '5:00 AM', bed_time: '11:00 PM', class_level: '10' });
+
+  memory = applyMemoryUpdate(memory, {
+    set: { wake_up_time: '4:00 AM', weak_subjects: 'Physics' },
+    remove: ['wake_time', 'bedtime'],
+  });
+  assert.deepEqual(memory, { wake_time: '4:00 AM', class_level: '10', weak_subject: 'Physics' });
+});
+

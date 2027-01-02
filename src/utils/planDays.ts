@@ -8,9 +8,12 @@ const STUDY = new Set(['study', 'recall', 'error', 'prep']);
 export const clockMinutes = (time?: string): number | null => {
   const m = time?.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
   if (!m) return null;
+  const rawH = Number(m[1]);
+  const mins = Number(m[2]);
   const half = m[3]?.toUpperCase();
-  const hours = half ? (Number(m[1]) % 12) + (half === 'PM' ? 12 : 0) : Number(m[1]);
-  return hours * 60 + Number(m[2]);
+  if (mins > 59 || (half ? rawH < 1 || rawH > 12 : rawH > 23)) return null;
+  const hours = half ? (rawH % 12) + (half === 'PM' ? 12 : 0) : rawH;
+  return hours * 60 + mins;
 };
 
 const slotLength = (slot: RoutineSlot): number => {
@@ -48,6 +51,6 @@ export const currentSlotIndex = (slots: RoutineSlot[], nowMinutes: number): numb
 
 export const formatDayText = (day: DayPlanData): string =>
   [
-    `${day.label} · ${day.primaryFocus}`,
+    day.primaryFocus ? `${day.label} · ${day.primaryFocus}` : day.label,
     ...day.slots.map((s) => `${s.start}${s.end ? ` – ${s.end}` : ''}  ${s.title}`),
   ].join('\n');

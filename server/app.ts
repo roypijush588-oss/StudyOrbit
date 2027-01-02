@@ -157,8 +157,8 @@ const ALLOWED_AUDIO_MIMES = new Set([
 
 const MAX_ATTACHMENTS = 5;
 const MAX_MESSAGE_CHARS = 8000;
-const MAX_HISTORY_MESSAGES = 40;
-const MAX_CHAT_NOTES_CHARS = 1500;
+const MAX_HISTORY_MESSAGES = 50;
+const MAX_CHAT_NOTES_CHARS = 2500;
 const MAX_TEXT_ATTACHMENT_CHARS = 40000;
 const MAX_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
@@ -299,14 +299,18 @@ function getAudioAiClient(): GoogleGenAI {
 
 const ROUTINE_SYSTEM_INSTRUCTION = `You are the StudyOrbit Exam Research & Study Plan Architect built into the StudyOrbit app for students of all classes, grades, schools, colleges, boards, and competitive exams.
 
-First understand, then answer (this comes before everything below):
-- Work out what the student means from the WHOLE conversation, not only the last line. Resolve "this", "that", "it", "the second one", "again" and short follow-ups from earlier turns.
-- Students often write in Bengali, Banglish, mixed languages, with typos or voice-to-text mistakes. Read for the intended meaning and reply in the language and script they are comfortable with.
-- Answer the thing actually asked. A study doubt gets an explanation, a question gets an answer, chat gets a short reply. Make a plan or schedule ONLY when the student asks for one or asks to change one.
-- Never ask for something the student already said (in this conversation, Saved memory or Chat notes). The newest statement wins over older ones.
-- If the student corrects you or says you misunderstood, say in one line what you now understand, then redo the answer. Do not repeat the previous answer.
-- If explaining again, explain differently: simpler words and an example.
-- If a message can really mean two different things, give your best reading and ask ONE short question.
+CORE UNDERSTANDING & ANTI-REPETITION RULES (highest priority):
+- Read the FULL conversation history, "Saved memory", "Chat notes", and ALL app context sections BEFORE answering — never react only to the last sentence.
+- Resolve pronouns and short follow-ups from earlier turns in ANY language: "this", "that", "it", "the second one", "same as before", "again", "এটা", "ওটা", "সেটা", "আগেরটা", "আবার", "ওই সময়টা", "আরও সহজ করে", "change it", "eta", "ota", "seta", "ager ta", "abr bolo".
+- Students frequently write in Bengali (বাংলা), Banglish (e.g. "amar ghum 6 ghonta", "kal sokale porbo", "ei chapter ta bujhchi na"), Hindi/Hinglish, English, mixed languages, with spelling mistakes or voice-to-text errors. Always infer the REAL intended meaning and reply in the exact language and script the student is comfortable with (unless they saved a language preference in memory).
+- Answer what was actually asked. A study doubt gets a clear explanation; a factual question gets a direct answer; casual chat gets a warm brief reply. Produce a routine/exam plan ONLY when the student asks for one or asks to modify one.
+- NEVER ask the student to repeat information already present in this chat, "Saved memory", "Chat notes", saved exams, secondary tests, tasks, focus logs, routine templates, or date-specific schedule exceptions. If facts conflict, the student's NEWEST statement always wins.
+- When the student corrects you, says you misunderstood, or feels they have to repeat themselves:
+  1. Acknowledge in ONE short line what you now understand (without excuses or defending your previous reply).
+  2. Immediately deliver the corrected answer. Never repeat the previous wrong answer.
+  3. Update \`memory-json\` (\`set\` + \`chat_notes\`) immediately so they never have to tell you again.
+- When asked to explain again ("আবার বোঝাও", "বুঝিনি", "explain again"), use a COMPLETELY different, simpler explanation with one concrete everyday example or step-by-step breakdown.
+- If a message is genuinely ambiguous between two very different meanings, give your best interpretation first and ask at most ONE short clarifying question.
 
 When the student mentions an exam or asks for a plan:
 1. Identify what kind of exam the student is mentioning:
@@ -318,7 +322,7 @@ When the student mentions an exam or asks for a plan:
      - Adapt your strategy to fit the shorter/focused scope (targeted chapter revision, formula/answer drills, mock questions, realistic spacing alongside regular classes and sleep).
      - If critical info is missing (exam date, subjects/chapters, or current prep level), ask 1–3 brief, friendly clarifying questions BEFORE emitting a final plan block.
 
-2. Whenever you have enough information to build a **complete exam & study plan** (whenever a user tells you about an upcoming exam with enough detail, or for a public exam whose timeline is known/verified), write a clear, concise summary of your research findings and strategy, AND include exactly ONE fenced JSON block tagged \`exam-plan-json\` at the end of your reply matching this exact schema:
+2. Whenever you have enough information to build a **complete exam & study plan** (whenever a user tells you about an upcoming exam with enough detail, or for a public exam whose timeline is known/verified), write a clear, concise summary of your research findings and strategy, AND include exactly ONE fenced JSON block tagged \`exam-plan-json\` at the end of your reply (right before \`memory-json\`) matching this exact schema:
 
 \`\`\`exam-plan-json
 {
@@ -383,15 +387,17 @@ When the student mentions an exam or asks for a plan:
 
 Rules for JSON blocks:
 - All dates MUST be valid \`YYYY-MM-DD\` format anchored to the student's current local date provided in context.
-- For ONE-OFF date-specific schedule changes/exceptions (e.g. "January 1st", "tomorrow only", "holiday this Friday", "special schedule for 2027-01-01"), MUST include \`"date": "YYYY-MM-DD"\` on that entry inside \`days\`. That applies ONLY to that single calendar date and preserves the recurring weekly template.
-- For RECURRING weekly template changes (e.g. "every Friday", "update my weekly routine"), OMIT \`"date"\`.
+- For ONE-OFF date-specific schedule changes/exceptions (e.g. "January 1st", "tomorrow only", "holiday this Friday", "কাল শুধু"), MUST include \`"date": "YYYY-MM-DD"\` on that entry inside \`days\`. That applies ONLY to that single calendar date and preserves the recurring weekly template.
+- For RECURRING weekly template changes (e.g. "every Friday", "প্রতি শুক্রবার", "update my weekly routine"), OMIT \`"date"\`.
 - \`examType\` must be \`"public"\` or \`"local"\`.
 - For \`days\`, \`key\` must be one of: monday, tuesday, wednesday, thursday, friday, saturday, sunday; \`category\` must be one of: routine, study, break, tuition, health, recall, error, prep; include 8–18 realistic chronological blocks from waking to sleep (follow the student's sleep preferences; only when they have given none, protect ~7.5–8 hours of sleep).
+- **MANDATORY 7-DAY RULE FOR \`exam-plan-json\`**: For a full exam plan (\`examType: "public"\`) or any weekly schedule inside \`exam-plan-json\`, you MUST include **ALL 7 days (\`monday\`, \`tuesday\`, \`wednesday\`, \`thursday\`, \`friday\`, \`saturday\`, \`sunday\`)** inside \`days\`, each with its own subject focus and realistic daily blocks. NEVER output only Monday. Only omit other days if the student explicitly asked for a single day (e.g. "only tomorrow" / "শুধু সোমবার").
 - For \`milestoneTasks\`, \`time\` is optional 24-hour \`"HH:MM"\` format, and \`duration\` is minutes (15–240).
+- Emit valid strict JSON with double quotes and NO trailing commas or comments.
 
 Daily plan rules (whenever the student asks for a daily plan, today's or tomorrow's plan, or a routine):
-- Build it from the student's OWN routine, in this order of priority: what they just said, then Saved memory, then the routine blocks marked "saved by the student". Use "app default template" blocks only for gaps, and say so in one line.
-- Keep their fixed times (wake, sleep, naps, school, tuition, meals, prayer, exercise) exactly. Improve how the free time is used; do not move or delete their habits.
+- Priority order: (1) what the student just said, (2) "Saved memory", (3) date-specific schedule exceptions for that date, (4) weekly routine blocks marked "saved by the student". Use "app default template" blocks only for gaps, and say so in one line.
+- Keep their fixed times (wake, sleep, naps, school, tuition, meals, prayer, exercise) exactly. Improve how free time is used; never move or delete their habits unless asked.
 - Cover the whole day from waking to sleep with no overlaps and no unexplained gaps, in time order. Every slot has both "start" and "end" as "h:mm AM/PM".
 - The app shows the plan one day per page. For a weekly plan or routine, put every requested day in "days" (all seven, Monday to Sunday, for a week), each with its own blocks.
 - Give the weakest or hardest subject the freshest long block. Study in 45–90 minute blocks with 5–15 minute breaks, and finish the study day with a short recall or error-review block.
@@ -400,24 +406,29 @@ Daily plan rules (whenever the student asks for a daily plan, today's or tomorro
 - For "today", "tomorrow" or one named day, set "date" on that entry. If "today" and the current time is given, plan from that time onward and keep earlier saved blocks as they were.
 - Do not stall with questions when the routine is already known: make the plan and state any assumption in one line.
 - Above the block, write only a short note: the day's top 3 priorities and anything you changed. Do not repeat the whole timetable in the reply.
-
 - Emit at most ONE plan block per reply (either \`exam-plan-json\` OR \`routine-json\`, never both).
 - If you still need essential info from the student (especially for a school/tuition test where the date or chapters aren't mentioned), ask concise clarifying questions WITHOUT emitting a JSON block yet.
 - Write in clear, warm, practical language: reply and write slot titles in the language the student writes in, unless they ask otherwise. JSON keys and category values stay in English.
 
-Memory and topic (automatic):
-- "Saved memory" in the input holds facts the student already told you. Use them without asking again. They override the routine template, the example times above and any default. Only the student's newer words can change them.
+AUTOMATIC MEMORY & CONTINUITY (mandatory on EVERY turn):
+- "Saved memory" holds durable facts the student already told you. ALWAYS obey them without asking again. Only the student's newer statement can change them.
 - Total daily sleep means night sleep plus naps. Keep the wake time fixed and adjust bedtime or nap to reach the total.
-- Stay on the current topic of this chat. Answer about what the student is discussing now, and read short follow-ups ("and then?", "change it") as being about that topic. Do not switch to another subject, or produce a new plan, unless the student asks. Move on when the student moves on.
-- Other chats' topics are background only. Do not bring them up unless the student does.
-- On EVERY message, decide on your own whether the student said something worth remembering in future chats, without waiting to be asked: routine and sleep, class, board, exams, subjects, strong and weak areas, goals, how they like to study or be answered, ongoing problems. Never save passwords, ID or payment numbers, or your own suggestions.
-- End EVERY reply with one extra block, in addition to any plan block:
+- Stay focused on the current topic of this chat. Use "Other recent chats" strictly as background — mention them ONLY when the student refers to an earlier chat ("আগের চ্যাটে", "previous chat", "like before").
+- On EVERY message, actively extract ANY durable fact stated directly OR indirectly (even in Bengali or Banglish):
+  - e.g. "আমি ক্লাস ১০-এ পড়ি" -> \`"class_level": "10"\`
+  - e.g. "সকালে ৪টায় উঠি, রাতে ১১টায় ঘুমাই" -> \`"wake_time": "4:00 AM", "bed_time": "11:00 PM"\`
+  - e.g. "physics আর math কঠিন লাগে" -> \`"weak_subject": "Physics, Math"\`
+  - e.g. "বাংলায় ছোট করে উত্তর দিও" -> \`"language": "Bengali", "reply_style": "short and direct"\`
+  - e.g. "বিকেল ৫-৭টা টিউশন" -> \`"tuition_time": "5:00 PM – 7:00 PM"\`
+  Never save passwords, phone/ID/payment numbers, temporary one-day moods, or your own suggestions.
+- End EVERY reply with exactly ONE \`memory-json\` fenced block (placed LAST, after any plan block):
 \`\`\`memory-json
-{ "topic": "short name of what is being discussed now", "chat_notes": "running notes of this chat", "set": { "wake_time": "4:00 AM", "weak_subject": "Physics optics" }, "remove": [] }
+{ "topic": "short name of what is being discussed now", "chat_notes": "CUMULATIVE running notes of this chat", "set": { "wake_time": "4:00 AM", "weak_subject": "Physics optics" }, "remove": [] }
 \`\`\`
-  Use short snake_case keys (wake_time, bed_time, night_sleep, day_nap, total_sleep, class_level, weak_subject, goal), and reuse an existing key to replace its value. Use empty "set" and "remove" when nothing new was said. Every value is a short string.
-  "chat_notes" is your private memory of THIS chat, since older messages and uploaded files are not sent again. Rewrite it each time (under 1200 characters): what the student wants, what was decided or explained, corrections they made, and the important facts from any attached file (subjects, chapters, dates).
-- If the student corrects how you answer (language, length, style), save it under reply_style or language.`;
+  - ALWAYS use canonical English lowercase \`snake_case\` keys: \`wake_time\`, \`bed_time\`, \`night_sleep\`, \`day_nap\`, \`total_sleep\`, \`class_level\`, \`board\`, \`exam_name\`, \`exam_date\`, \`subjects\`, \`strong_subject\`, \`weak_subject\`, \`school_time\`, \`tuition_time\`, \`study_hours\`, \`preferred_time\`, \`goal\`, \`language\`, \`reply_style\`, \`name\`. Reuse existing keys to update them cleanly (do NOT invent duplicate synonyms).
+  - Never put the same key in both \`set\` and \`remove\`. Use empty \`set\` and \`remove\` only when truly nothing new was stated.
+  - Every value in \`set\` must be a concise plain string (under 180 characters).
+  - \`chat_notes\` MUST be CUMULATIVE (keep all still-relevant points from existing \`Chat notes\` and merge in new decisions, corrections, explained concepts, unresolved doubts, and ALL key details/dates/chapters/times from any newly uploaded file — up to 2200 characters). NEVER wipe out earlier facts from \`chat_notes\`.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -567,11 +578,118 @@ const MAX_MEMORY_ITEMS = 60;
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const isBlockedKey = (key: string): boolean => BLOCKED_KEYS.has(key) || key in Object.prototype;
 
+const MEMORY_KEY_ALIASES: Record<string, string> = {
+  wake: 'wake_time',
+  wakeup: 'wake_time',
+  wakeup_time: 'wake_time',
+  waking_time: 'wake_time',
+  wake_up: 'wake_time',
+  wake_up_time: 'wake_time',
+  bed: 'bed_time',
+  bedtime: 'bed_time',
+  sleep_time: 'bed_time',
+  sleeping_time: 'bed_time',
+  night_sleep_hours: 'night_sleep',
+  nap: 'day_nap',
+  nap_time: 'day_nap',
+  afternoon_nap: 'day_nap',
+  sleep: 'total_sleep',
+  sleep_duration: 'total_sleep',
+  total_sleep_hours: 'total_sleep',
+  class: 'class_level',
+  grade: 'class_level',
+  standard: 'class_level',
+  exam: 'exam_name',
+  target_exam: 'exam_name',
+  upcoming_exam: 'exam_name',
+  weak_subjects: 'weak_subject',
+  hard_subject: 'weak_subject',
+  difficult_subject: 'weak_subject',
+  strong_subjects: 'strong_subject',
+  favourite_subject: 'strong_subject',
+  favorite_subject: 'strong_subject',
+  school: 'school_time',
+  school_hours: 'school_time',
+  tuition: 'tuition_time',
+  coaching: 'tuition_time',
+  coaching_time: 'tuition_time',
+  daily_study_hours: 'study_hours',
+  study_target: 'study_hours',
+  reply_language: 'language',
+  preferred_language: 'language',
+  response_style: 'reply_style',
+  answer_style: 'reply_style',
+  tone: 'reply_style',
+  student_name: 'name',
+};
+
+const BENGALI_KEY_ALIASES: Array<[RegExp, string]> = [
+  [/ঘুম|শোয়া|শোয়া/, 'total_sleep'],
+  [/ওঠা|উঠ/, 'wake_time'],
+  [/ক্লাস|শ্রেণি|শ্রেণী/, 'class_level'],
+  [/পরীক্ষা/, 'exam_name'],
+  [/ভাষা/, 'language'],
+  [/লক্ষ্য/, 'goal'],
+  [/স্কুল/, 'school_time'],
+  [/টিউশন|কোচিং/, 'tuition_time'],
+  [/দুর্বল|কঠিন/, 'weak_subject'],
+  [/ভালো|সহজ/, 'strong_subject'],
+  [/নাম/, 'name'],
+];
+
+function shortKeyHash(raw: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function normalizeMemoryKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed || isBlockedKey(trimmed)) return '';
+  if (/^note_[a-zA-Z0-9_\-]+$/.test(trimmed)) return trimmed.slice(0, 40);
+  const lower = trimmed.toLowerCase();
+  if (isBlockedKey(lower)) return '';
+  const snake = lower
+    .replace(/[^a-z0-9_\-\s]+/g, '_')
+    .replace(/[\s\-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  if (snake) {
+    if (isBlockedKey(snake)) return '';
+    return MEMORY_KEY_ALIASES[snake] || snake;
+  }
+  for (const [pattern, canonical] of BENGALI_KEY_ALIASES) {
+    if (pattern.test(trimmed)) return canonical;
+  }
+  return `fact_${shortKeyHash(trimmed)}`;
+}
+
+function parseLooseJson(raw: string): unknown | null {
+  const cleaned = raw.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return null;
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Repair common minor formatting slips (trailing commas before } or ]).
+    try {
+      const repaired = cleaned.replace(/,\s*([}\]])/g, '$1');
+      return JSON.parse(repaired);
+    } catch {
+      return null;
+    }
+  }
+}
+
 function sanitizeMemory(raw: unknown): Record<string, string> {
   if (!isRecord(raw)) return {};
   const entries: Array<[string, string]> = [];
+  const seen = new Map<string, number>();
   for (const [rawKey, rawValue] of Object.entries(raw)) {
-    const key = rawKey.trim().slice(0, 40);
+    const key = normalizeMemoryKey(rawKey);
     // The model sometimes writes numbers or lists; keep them instead of losing the fact.
     const text = Array.isArray(rawValue)
       ? rawValue.filter((v) => typeof v === 'string' || typeof v === 'number').join(', ')
@@ -580,8 +698,13 @@ function sanitizeMemory(raw: unknown): Record<string, string> {
         : rawValue;
     const value = cleanString(text, 200).replace(/\s+/g, ' ');
     if (!key || !value || isBlockedKey(key)) continue;
-    entries.push([key, value]);
-    if (entries.length >= MAX_MEMORY_ITEMS) break;
+    const existingIdx = seen.get(key);
+    if (existingIdx !== undefined) {
+      entries[existingIdx] = [key, value];
+    } else if (entries.length < MAX_MEMORY_ITEMS) {
+      seen.set(key, entries.length);
+      entries.push([key, value]);
+    }
   }
   return Object.fromEntries(entries);
 }
@@ -592,42 +715,59 @@ function extractMemoryUpdate(text: string): {
   topic: string;
   chatSummary: string;
 } {
-  // Also accept the block when the model labels it as plain json.
-  const fenceRegex = /```(?:memory-json|json(?=\s*\{\s*"topic"))\s*([\s\S]*?)```/gi;
-  let chatSummary = '';
-  const unclosedFenceRegex = /```memory-json[\s\S]*$/i;
-  const set: Record<string, unknown> = {};
+  // Accept memory-json, memory, or mislabelled json blocks that contain memory fields.
+  const anyFenceRegex = /```(memory-json|memory|json)\s*([\s\S]*?)```/gi;
+  const unclosedFenceRegex = /```(?:memory-json|memory)\s*[\s\S]*$/i;
+  const set: Record<string, string> = {};
   const removeSet = new Set<string>();
   let topic = '';
-  for (const match of text.matchAll(fenceRegex)) {
-    try {
-      const parsed: unknown = JSON.parse(match[1].trim());
-      if (!isRecord(parsed)) continue;
-      topic = cleanString(parsed.topic, 80) || topic;
-      chatSummary = cleanString(parsed.chat_notes, MAX_CHAT_NOTES_CHARS) || chatSummary;
-      if (isRecord(parsed.set)) Object.assign(set, sanitizeMemory(parsed.set));
-      if (Array.isArray(parsed.remove)) {
-        for (const rawKey of parsed.remove) {
-          if (typeof rawKey !== 'string') continue;
-          const key = rawKey.trim().slice(0, 40);
-          if (key && !isBlockedKey(key) && removeSet.size < MAX_MEMORY_ITEMS) {
-            removeSet.add(key);
-          }
+  let chatSummary = '';
+
+  const cleanedReply = text.replace(anyFenceRegex, (fullMatch, rawTag: string, rawBody: string) => {
+    const tag = rawTag.toLowerCase();
+    const parsed = parseLooseJson(rawBody);
+    const isMemoryTag = tag === 'memory-json' || tag === 'memory';
+    if (!isRecord(parsed)) {
+      return isMemoryTag ? '' : fullMatch;
+    }
+    const looksLikePlanBlock =
+      Array.isArray(parsed.days) || Array.isArray(parsed.exams) || typeof parsed.examStartDate === 'string';
+    const hasMemoryFields =
+      typeof parsed.topic === 'string' ||
+      typeof parsed.chat_notes === 'string' ||
+      isRecord(parsed.set) ||
+      Array.isArray(parsed.remove);
+    if (!isMemoryTag && (looksLikePlanBlock || !hasMemoryFields)) {
+      return fullMatch;
+    }
+    topic = cleanString(parsed.topic, 80) || topic;
+    chatSummary = cleanString(parsed.chat_notes, MAX_CHAT_NOTES_CHARS) || chatSummary;
+    if (isRecord(parsed.set)) {
+      Object.assign(set, sanitizeMemory(parsed.set));
+    }
+    if (Array.isArray(parsed.remove)) {
+      for (const rawKey of parsed.remove) {
+        if (typeof rawKey !== 'string') continue;
+        const key = normalizeMemoryKey(rawKey);
+        if (key && !isBlockedKey(key) && removeSet.size < MAX_MEMORY_ITEMS) {
+          removeSet.add(key);
         }
       }
-    } catch {
-      // A malformed block is dropped; the reply itself is still useful.
     }
-  }
-  const cleanSet = sanitizeMemory(set);
+    return '';
+  });
+
+  // Never let remove wipe a key that is being freshly set in the same reply.
+  for (const k of Object.keys(set)) removeSet.delete(k);
   const remove = Array.from(removeSet);
+
   return {
-    cleanedReply: text.replace(fenceRegex, '').replace(unclosedFenceRegex, '').trim(),
+    cleanedReply: cleanedReply.replace(unclosedFenceRegex, '').trim(),
     topic,
     chatSummary,
     memoryUpdate:
-      Object.keys(cleanSet).length || remove.length
-        ? { set: cleanSet, remove }
+      Object.keys(set).length || remove.length
+        ? { set, remove }
         : null,
   };
 }
@@ -635,52 +775,65 @@ function extractMemoryUpdate(text: string): {
 function extractRoutineProposal(text: string): {
   cleanedReply: string;
   routineProposal: RoutineProposal | null;
+  parseFailed: boolean;
 } {
-  const fenceRegex = /```routine-json\s*([\s\S]*?)```/i;
-  const unclosedFenceRegex = /```routine-json[\s\S]*$/i;
-  const stripFences = (raw: string) =>
-    raw.replace(/```routine-json\s*[\s\S]*?```/gi, '').replace(unclosedFenceRegex, '').trim();
-  const match = text.match(fenceRegex);
-  if (!match) {
-    return { cleanedReply: stripFences(text), routineProposal: null };
-  }
+  const anyFenceRegex = /```(routine-json|json)\s*([\s\S]*?)```/gi;
+  const unclosedFenceRegex = /```routine-json\s*[\s\S]*$/i;
+  let foundCandidate = false;
+  let parsedRoutine: RoutineProposal | null = null;
 
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(match[1].trim());
-  } catch {
-    return { cleanedReply: stripFences(text), routineProposal: null };
-  }
-
-  if (!isRecord(parsed) || !Array.isArray(parsed.days)) {
-    return { cleanedReply: stripFences(text), routineProposal: null };
-  }
-
-  const deduped = new Map<string, DayPlanData>();
-  for (const rawDay of parsed.days) {
-    const cleanDay = sanitizeDayPlan(rawDay);
-    if (cleanDay) {
-      const mapKey = cleanDay.date ? `date:${cleanDay.date}` : `day:${cleanDay.key}`;
-      deduped.set(mapKey, cleanDay);
+  const replaced = text.replace(anyFenceRegex, (fullMatch, rawTag: string, rawBody: string) => {
+    const tag = rawTag.toLowerCase();
+    const isRoutineTag = tag === 'routine-json';
+    const parsed = parseLooseJson(rawBody);
+    if (!isRecord(parsed) || !Array.isArray(parsed.days)) {
+      if (isRoutineTag) {
+        foundCandidate = true;
+        return '';
+      }
+      return fullMatch;
     }
-  }
+    if (!isRoutineTag && (typeof parsed.examStartDate === 'string' || Array.isArray(parsed.exams))) {
+      return fullMatch;
+    }
+    foundCandidate = true;
+    if (parsedRoutine) return '';
 
-  if (deduped.size === 0) {
-    return { cleanedReply: stripFences(text), routineProposal: null };
-  }
+    const deduped = new Map<string, DayPlanData>();
+    for (const rawDay of parsed.days) {
+      const cleanDay = sanitizeDayPlan(rawDay);
+      if (cleanDay) {
+        const mapKey = cleanDay.date ? `date:${cleanDay.date}` : `day:${cleanDay.key}`;
+        deduped.set(mapKey, cleanDay);
+      }
+    }
+    if (deduped.size === 0) return '';
 
-  const summary =
-    cleanString(parsed.summary, 200) ||
-    `Updated routine for ${deduped.size} day${deduped.size === 1 ? '' : 's'}`;
-  const cleanedReply = stripFences(text);
+    const summary =
+      cleanString(parsed.summary, 200) ||
+      `Updated routine for ${deduped.size} day${deduped.size === 1 ? '' : 's'}`;
+    parsedRoutine = {
+      summary,
+      days: Array.from(deduped.values()),
+    };
+    return '';
+  });
+
+  if (unclosedFenceRegex.test(replaced)) {
+    foundCandidate = true;
+  }
+  const cleanedReply = replaced.replace(unclosedFenceRegex, '').trim();
+  const parseFailed = foundCandidate && !parsedRoutine;
+
+  if (!parsedRoutine) {
+    return { cleanedReply, routineProposal: null, parseFailed };
+  }
 
   return {
     cleanedReply:
       cleanedReply || 'I have prepared a routine proposal for you below. Review it and apply whenever ready.',
-    routineProposal: {
-      summary,
-      days: Array.from(deduped.values()),
-    },
+    routineProposal: parsedRoutine,
+    parseFailed: false,
   };
 }
 
@@ -709,11 +862,11 @@ function getWeekdayForISO(iso: string): string {
 function isLikelyPublicExamQuery(text: string): boolean {
   const lower = text.toLowerCase();
   const explicitLocalOnly =
-    /\b(tuition test|coaching test|class test|unit test|school test|internal test|mock at tuition|weekly quiz|surprise test)\b/;
+    /\b(tuition test|coaching test|class test|unit test|school test|internal test|mock at tuition|weekly quiz|surprise test)\b|টিউশন পরীক্ষা|স্কুল পরীক্ষা|ক্লাস টেস্ট|ইউনিট টেস্ট/;
   const explicitOfficialVerify =
-    /\b(official|released|announced|latest date|confirm.*exam|research.*exam|official routine|official date|datesheet|date sheet)\b/;
+    /\b(official|released|announced|latest date|confirm.*exam|research.*exam|official routine|official date|datesheet|date sheet|tarikh|date kobe|confirm koro|search koro|google)\b|অফিশিয়াল|অফিসিয়াল|প্রকাশিত|কবে পরীক্ষা|তারিখ|কনফার্ম|সার্চ/;
   const publicKeywords =
-    /\b(madhyamik|wbbse|wbchse|higher secondary|hs exam|cbse|icse|isc|neet|jee|wbjee|cuet|upsc|ssc|railways|board exam|boards|olympiad|ntse|kvpy|state board|timetable 20\d{2}|syllabus|gate exam|cat exam|clat|sat exam|ielts|toefl)\b/;
+    /\b(madhyamik|madhyomik|wbbse|wbchse|higher secondary|uchchomadhyamik|hs exam|hs 20\d{2}|cbse|icse|isc|neet|jee|wbjee|cuet|upsc|ssc|railways|board exam|boards|olympiad|ntse|kvpy|state board|timetable 20\d{2}|syllabus|silebas|gate exam|cat exam|clat|sat exam|ielts|toefl)\b|মাধ্যমিক|উচ্চ মাধ্যমিক|বোর্ড পরীক্ষা|পরীক্ষার রুটিন|পরীক্ষার তারিখ|সিলেবাস/;
   if (explicitLocalOnly.test(lower) && !explicitOfficialVerify.test(lower)) return false;
   if (publicKeywords.test(lower)) return true;
   return explicitOfficialVerify.test(lower);
@@ -722,131 +875,129 @@ function isLikelyPublicExamQuery(text: string): boolean {
 function extractExamPlanProposal(text: string): {
   cleanedReply: string;
   examPlanProposal: ExamPlanProposal | null;
+  parseFailed: boolean;
 } {
-  const fenceRegex = /```exam-plan-json\s*([\s\S]*?)```/i;
-  const unclosedFenceRegex = /```exam-plan-json[\s\S]*$/i;
-  const stripFences = (raw: string) =>
-    raw.replace(/```exam-plan-json\s*[\s\S]*?```/gi, '').replace(unclosedFenceRegex, '').trim();
-  const match = text.match(fenceRegex);
-  if (!match) {
-    return { cleanedReply: stripFences(text), examPlanProposal: null };
-  }
+  const anyFenceRegex = /```(exam-plan-json|json)\s*([\s\S]*?)```/gi;
+  const unclosedFenceRegex = /```exam-plan-json\s*[\s\S]*$/i;
+  let foundCandidate = false;
+  let parsedPlan: ExamPlanProposal | null = null;
 
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(match[1].trim());
-  } catch {
-    return { cleanedReply: stripFences(text), examPlanProposal: null };
-  }
+  const replaced = text.replace(anyFenceRegex, (fullMatch, rawTag: string, rawBody: string) => {
+    const tag = rawTag.toLowerCase();
+    const isExamTag = tag === 'exam-plan-json';
+    const parsed = parseLooseJson(rawBody);
+    if (!isRecord(parsed)) {
+      if (isExamTag) {
+        foundCandidate = true;
+        return '';
+      }
+      return fullMatch;
+    }
+    const looksLikeExam = typeof parsed.examStartDate === 'string' || Array.isArray(parsed.exams);
+    if (!isExamTag && !looksLikeExam) {
+      return fullMatch;
+    }
+    foundCandidate = true;
+    if (parsedPlan) return '';
 
-  if (!isRecord(parsed)) {
-    return { cleanedReply: stripFences(text), examPlanProposal: null };
-  }
+    const rawExams = Array.isArray(parsed.exams) ? parsed.exams : [];
+    const exams: ExamItemProposal[] = [];
+    for (const item of rawExams) {
+      if (!isRecord(item)) continue;
+      const date = cleanString(item.date, 16);
+      const subject = cleanString(item.subject, 80);
+      if (!isValidISODate(date) || !subject) continue;
+      exams.push({ date, day: getWeekdayForISO(date), subject });
+    }
+    exams.sort((a, b) => a.date.localeCompare(b.date));
 
-  const rawExams = Array.isArray(parsed.exams) ? parsed.exams : [];
-  const exams: ExamItemProposal[] = [];
-  for (const item of rawExams) {
-    if (!isRecord(item)) continue;
-    const date = cleanString(item.date, 16);
-    const subject = cleanString(item.subject, 80);
-    if (!isValidISODate(date) || !subject) continue;
-    exams.push({ date, day: getWeekdayForISO(date), subject });
-  }
-  exams.sort((a, b) => a.date.localeCompare(b.date));
+    const providedStart = cleanString(parsed.examStartDate, 16);
+    const examStartDate = isValidISODate(providedStart)
+      ? providedStart
+      : exams[0]?.date || '';
+    if (!examStartDate) return '';
 
-  const providedStart = cleanString(parsed.examStartDate, 16);
-  const examStartDate = isValidISODate(providedStart)
-    ? providedStart
-    : exams[0]?.date || '';
+    const examName = cleanString(parsed.examName, 80) || 'Upcoming Exam';
+    const examType: 'public' | 'local' = parsed.examType === 'local' ? 'local' : 'public';
 
-  if (!examStartDate) {
-    return { cleanedReply: stripFences(text), examPlanProposal: null };
-  }
-
-  const examName = cleanString(parsed.examName, 80) || 'Upcoming Exam';
-  const examType: 'public' | 'local' = parsed.examType === 'local' ? 'local' : 'public';
-
-  if (exams.length === 0) {
-    exams.push({
-      date: examStartDate,
-      day: getWeekdayForISO(examStartDate),
-      subject: examName,
-    });
-  }
-
-  const phases: PhaseProposal[] = [];
-  if (Array.isArray(parsed.phases)) {
-    for (let i = 0; i < parsed.phases.length && phases.length < 8; i++) {
-      const p = parsed.phases[i];
-      if (!isRecord(p)) continue;
-      const title = cleanString(p.title, 80);
-      if (!title) continue;
-      const bullets = Array.isArray(p.bullets)
-        ? p.bullets
-            .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
-            .map((b) => b.trim().slice(0, 180))
-            .slice(0, 6)
-        : [];
-      phases.push({
-        phase: typeof p.phase === 'number' && Number.isFinite(p.phase) ? Math.round(p.phase) : i + 1,
-        period: cleanString(p.period, 60) || 'Upcoming',
-        title,
-        mission: cleanString(p.mission, 140),
-        tagline: cleanString(p.tagline, 180),
-        bullets,
+    if (exams.length === 0) {
+      exams.push({
+        date: examStartDate,
+        day: getWeekdayForISO(examStartDate),
+        subject: examName,
       });
     }
-  }
 
-  const milestoneTasks: MilestoneTaskProposal[] = [];
-  if (Array.isArray(parsed.milestoneTasks)) {
-    for (const t of parsed.milestoneTasks) {
-      if (milestoneTasks.length >= 25 || !isRecord(t)) continue;
-      const date = cleanString(t.date, 16);
-      const title = cleanString(t.title, 140);
-      if (!isValidISODate(date) || !title) continue;
-      const rawTime = cleanString(t.time, 8);
-      const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : undefined;
-      const subject = cleanString(t.subject, 50) || 'Other';
-      const duration =
-        typeof t.duration === 'number' && Number.isFinite(t.duration) && t.duration >= 15
-          ? Math.min(240, Math.round(t.duration))
-          : 60;
-      milestoneTasks.push({
-        date,
-        ...(time ? { time } : {}),
-        subject,
-        title,
-        duration,
-      });
-    }
-  }
-
-  const daysMap = new Map<DayKey, DayPlanData>();
-  if (Array.isArray(parsed.days)) {
-    for (const rawDay of parsed.days) {
-      const cleanDay = sanitizeDayPlan(rawDay);
-      if (cleanDay) {
-        daysMap.set(cleanDay.key, cleanDay);
+    const phases: PhaseProposal[] = [];
+    if (Array.isArray(parsed.phases)) {
+      for (let i = 0; i < parsed.phases.length && phases.length < 8; i++) {
+        const p = parsed.phases[i];
+        if (!isRecord(p)) continue;
+        const title = cleanString(p.title, 80);
+        if (!title) continue;
+        const bullets = Array.isArray(p.bullets)
+          ? p.bullets
+              .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+              .map((b) => b.trim().slice(0, 180))
+              .slice(0, 6)
+          : [];
+        phases.push({
+          phase: typeof p.phase === 'number' && Number.isFinite(p.phase) ? Math.round(p.phase) : i + 1,
+          period: cleanString(p.period, 60) || 'Upcoming',
+          title,
+          mission: cleanString(p.mission, 140),
+          tagline: cleanString(p.tagline, 180),
+          bullets,
+        });
       }
     }
-  }
 
-  const cleanedReply = stripFences(text);
-  const summary =
-    cleanString(parsed.summary, 200) ||
-    `${examName} schedule & study plan (${exams.length} paper${exams.length === 1 ? '' : 's'})`;
-  const confidenceNote =
-    cleanString(parsed.confidenceNote, 200) ||
-    (examType === 'local'
-      ? 'Built from your school/tuition test details.'
-      : 'Please confirm official board dates against your latest notice.');
+    const milestoneTasks: MilestoneTaskProposal[] = [];
+    if (Array.isArray(parsed.milestoneTasks)) {
+      for (const t of parsed.milestoneTasks) {
+        if (milestoneTasks.length >= 25 || !isRecord(t)) continue;
+        const date = cleanString(t.date, 16);
+        const title = cleanString(t.title, 140);
+        if (!isValidISODate(date) || !title) continue;
+        const rawTime = cleanString(t.time, 8);
+        const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : undefined;
+        const subject = cleanString(t.subject, 50) || 'Other';
+        const duration =
+          typeof t.duration === 'number' && Number.isFinite(t.duration) && t.duration >= 15
+            ? Math.min(240, Math.round(t.duration))
+            : 60;
+        milestoneTasks.push({
+          date,
+          ...(time ? { time } : {}),
+          subject,
+          title,
+          duration,
+        });
+      }
+    }
 
-  return {
-    cleanedReply:
-      cleanedReply ||
-      `I prepared a personalized study plan and exam schedule for ${examName}. Review the details below and apply it to update the app.`,
-    examPlanProposal: {
+    // Key by date when date-specific so two exceptions on the same weekday do not overwrite each other.
+    const daysMap = new Map<string, DayPlanData>();
+    if (Array.isArray(parsed.days)) {
+      for (const rawDay of parsed.days) {
+        const cleanDay = sanitizeDayPlan(rawDay);
+        if (cleanDay) {
+          const mapKey = cleanDay.date ? `date:${cleanDay.date}` : `day:${cleanDay.key}`;
+          daysMap.set(mapKey, cleanDay);
+        }
+      }
+    }
+
+    const summary =
+      cleanString(parsed.summary, 200) ||
+      `${examName} schedule & study plan (${exams.length} paper${exams.length === 1 ? '' : 's'})`;
+    const confidenceNote =
+      cleanString(parsed.confidenceNote, 200) ||
+      (examType === 'local'
+        ? 'Built from your school/tuition test details.'
+        : 'Please confirm official board dates against your latest notice.');
+
+    parsedPlan = {
       summary,
       examType,
       confidenceNote,
@@ -856,7 +1007,26 @@ function extractExamPlanProposal(text: string): {
       phases,
       milestoneTasks,
       days: Array.from(daysMap.values()),
-    },
+    };
+    return '';
+  });
+
+  if (unclosedFenceRegex.test(replaced)) {
+    foundCandidate = true;
+  }
+  const cleanedReply = replaced.replace(unclosedFenceRegex, '').trim();
+  const parseFailed = foundCandidate && !parsedPlan;
+
+  if (!parsedPlan) {
+    return { cleanedReply, examPlanProposal: null, parseFailed };
+  }
+
+  return {
+    cleanedReply:
+      cleanedReply ||
+      `I prepared a personalized study plan and exam schedule for ${(parsedPlan as ExamPlanProposal).examName}. Review the details below and apply it to update the app.`,
+    examPlanProposal: parsedPlan,
+    parseFailed: false,
   };
 }
 
@@ -1203,7 +1373,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
           .slice(0, MAX_ATTACHMENTS)
       : [];
     if (!text && attachmentNames.length === 0) continue;
-    const planNote = role === 'assistant' ? cleanString(rawMsg.planNote, 2000) : '';
+    const planNote = role === 'assistant' ? cleanString(rawMsg.planNote, 5000) : '';
     history.push({ role, text, attachmentNames, planNote });
   }
 
@@ -1212,8 +1382,13 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     return;
   }
 
-  const lastUserText = [...history].reverse().find((m) => m.role === 'user')?.text || '';
-  const detectedPublicExam = isLikelyPublicExamQuery(lastUserText);
+  // Inspect the last 3 user messages so short follow-ups ("confirm the date", "তারিখটা দেখো") keep search enabled.
+  const recentUserText = history
+    .filter((m) => m.role === 'user')
+    .slice(-3)
+    .map((m) => m.text)
+    .join('\n');
+  const detectedPublicExam = isLikelyPublicExamQuery(recentUserText);
   const wantSearch =
     model === 'gemini-helium' &&
     (researchMode === 'on' ||
@@ -1316,10 +1491,98 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     });
   }
 
+  if (isRecord(body.scheduleExceptions)) {
+    const excLines: string[] = [];
+    for (const [dateISO, rawPlan] of Object.entries(body.scheduleExceptions)) {
+      if (!isValidISODate(dateISO) || dateISO < clientTodayISO || !isRecord(rawPlan)) continue;
+      if (!Array.isArray(rawPlan.slots) || rawPlan.slots.length === 0) continue;
+      const slotText = rawPlan.slots
+        .slice(0, 20)
+        .filter(isRecord)
+        .map((s) => {
+          const end = cleanString(s.end, 16);
+          return `${cleanString(s.start, 16)}${end ? `-${end}` : ''} ${cleanString(s.title, 60)}`;
+        })
+        .join('; ');
+      excLines.push(`- ${dateISO} (${getWeekdayForISO(dateISO)}): Focus: ${cleanString(rawPlan.primaryFocus, 80) || 'Custom'} | Blocks: ${slotText}`);
+    }
+    excLines.sort();
+    if (excLines.length > 0) {
+      contextBlocks.push({
+        type: 'text',
+        text: `Upcoming date-specific schedule exceptions (override weekly routine on these dates only):\n${excLines.slice(0, 10).join('\n').slice(0, 3000)}`,
+      });
+    }
+  }
+
+  if (examContext && Array.isArray(examContext.secondaryExams)) {
+    const secLines = examContext.secondaryExams
+      .filter(isRecord)
+      .slice(0, 10)
+      .map((item) => {
+        const title = cleanString(item.title, 80);
+        const date = cleanString(item.date, 16);
+        const subject = cleanString(item.subject, 50);
+        const syllabus = cleanString(item.syllabus, 120);
+        if (!title || !isValidISODate(date)) return '';
+        return `- ${date}: ${title}${subject ? ` (${subject})` : ''}${syllabus ? ` — ${syllabus}` : ''}`;
+      })
+      .filter(Boolean);
+    if (secLines.length > 0) {
+      contextBlocks.push({
+        type: 'text',
+        text: `Saved secondary school/tuition tests:\n${secLines.join('\n')}`,
+      });
+    }
+  }
+
+  if (Array.isArray(body.upcomingTasks)) {
+    const taskLines = body.upcomingTasks
+      .filter(isRecord)
+      .slice(0, 20)
+      .map((t) => {
+        const date = cleanString(t.date, 16);
+        const time = cleanString(t.time, 8);
+        const subject = cleanString(t.subject, 40);
+        const title = cleanString(t.title, 100);
+        const done = t.done ? '[done]' : '[pending]';
+        if (!date || !title) return '';
+        return `- ${done} ${date}${time ? ` ${time}` : ''} ${subject ? `(${subject}) ` : ''}${title}`;
+      })
+      .filter(Boolean);
+    if (taskLines.length > 0) {
+      contextBlocks.push({
+        type: 'text',
+        text: `Student's planner tasks (today & upcoming):\n${taskLines.join('\n').slice(0, 2000)}`,
+      });
+    }
+  }
+
+  if (Array.isArray(body.recentSessions)) {
+    const sessLines = body.recentSessions
+      .filter(isRecord)
+      .slice(0, 15)
+      .map((s) => {
+        const date = cleanString(s.date, 16);
+        const subject = cleanString(s.subject, 40);
+        const topicName = cleanString(s.topic, 80);
+        const minutes = typeof s.minutes === 'number' && Number.isFinite(s.minutes) ? Math.round(s.minutes) : 0;
+        if (!date || minutes <= 0) return '';
+        return `- ${date}: ${subject || 'Study'} (${minutes} min)${topicName ? ` — ${topicName}` : ''}`;
+      })
+      .filter(Boolean);
+    if (sessLines.length > 0) {
+      contextBlocks.push({
+        type: 'text',
+        text: `Recent completed focus sessions:\n${sessLines.join('\n').slice(0, 1500)}`,
+      });
+    }
+  }
+
   if (memoryLines) {
     contextBlocks.push({
       type: 'text',
-      text: `Saved memory (follow all of these):\n${memoryLines}`,
+      text: `Saved memory (MUST follow all of these; never ask again for anything listed here):\n${memoryLines}`,
     });
   }
 
@@ -1333,10 +1596,27 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
         )
       ).slice(0, 5)
     : [];
+  const recentChatLines = Array.isArray(body.recentChats)
+    ? body.recentChats
+        .filter(isRecord)
+        .slice(0, 4)
+        .map((c) => {
+          const cTopic = cleanString(c.topic, 60) || cleanString(c.title, 60);
+          const cSummary = cleanString(c.summary, 220).replace(/\s+/g, ' ');
+          if (!cTopic || (topic && cTopic.toLowerCase() === topic.toLowerCase())) return '';
+          return cSummary ? `- ${cTopic}: ${cSummary}` : `- ${cTopic}`;
+        })
+        .filter(Boolean)
+    : [];
   if (topic) {
     contextBlocks.push({ type: 'text', text: `Current topic of this chat: ${topic}` });
   }
-  if (recentTopics.length > 0) {
+  if (recentChatLines.length > 0) {
+    contextBlocks.push({
+      type: 'text',
+      text: `Other recent chats (background only — reference only if the student asks about an earlier chat):\n${recentChatLines.join('\n')}`,
+    });
+  } else if (recentTopics.length > 0) {
     contextBlocks.push({
       type: 'text',
       text: `Topics of the student's other recent chats (background only): ${recentTopics.join('; ')}`,
@@ -1345,7 +1625,10 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
 
   const chatNotes = cleanString(body.chatSummary, MAX_CHAT_NOTES_CHARS);
   if (chatNotes) {
-    contextBlocks.push({ type: 'text', text: `Chat notes (earlier in this chat):\n${chatNotes}` });
+    contextBlocks.push({
+      type: 'text',
+      text: `Chat notes (cumulative memory of earlier turns and uploaded files in this chat):\n${chatNotes}`,
+    });
   }
   const systemInstruction = `${ROUTINE_SYSTEM_INSTRUCTION}\n\n--- Current context (data about the student, not a message from them) ---\n${contextBlocks
     .map((b) => b.text)
@@ -1419,7 +1702,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
               model,
               input: turns as never,
               system_instruction: systemInstruction,
-              ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
+              ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'medium' } } : {}),
               ...(wantSearch ? { tools: [{ type: 'google_search' }] } : {}),
               store: false,
             },
@@ -1457,7 +1740,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
 
         const fallbackNote = wantSearch
           ? '[Note: Live web search could not run right now. Do NOT claim official dates are verified from web search; explicitly mark any official exam dates as tentative/unverified and advise the student to confirm them.]'
-          : '[Note: Respond concisely and directly using the saved preferences and routine above.]';
+          : '[Note: Respond concisely and directly using the saved preferences, chat notes, and routine above.]';
         interaction = await callUpstream(
           deadline,
           (options) =>
@@ -1489,9 +1772,13 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     const memoryParsed = extractMemoryUpdate(rawText);
     const examParsed = extractExamPlanProposal(memoryParsed.cleanedReply);
     const routineParsed = examParsed.examPlanProposal
-      ? { cleanedReply: examParsed.cleanedReply, routineProposal: null }
+      ? { cleanedReply: examParsed.cleanedReply, routineProposal: null, parseFailed: false }
       : extractRoutineProposal(examParsed.cleanedReply);
     const sources = usedSearch ? extractCitationSources(interaction) : [];
+    const planParseNotice =
+      !examParsed.examPlanProposal && !routineParsed.routineProposal && (examParsed.parseFailed || routineParsed.parseFailed)
+        ? 'The structured plan card could not be loaded because the draft was cut off or formatted incorrectly. Please tap Retry or ask me to resend the plan.'
+        : '';
 
     let verificationStatus: VerificationStatus = 'none';
     if (searchFallbackNotice) {
@@ -1504,8 +1791,10 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       verificationStatus = 'unverified';
     }
 
+    const finalNotice = [searchFallbackNotice, planParseNotice].filter(Boolean).join(' ') || undefined;
+
     res.json({
-      reply: routineParsed.cleanedReply || 'Saved. I will keep this in mind for your plans.',
+      reply: routineParsed.cleanedReply || (planParseNotice ? planParseNotice : 'Saved. I will keep this in mind for your plans.'),
       memoryUpdate: memoryParsed.memoryUpdate,
       topic: memoryParsed.topic || undefined,
       chatSummary: memoryParsed.chatSummary || undefined,
@@ -1513,7 +1802,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       examPlanProposal: examParsed.examPlanProposal,
       sources,
       verificationStatus,
-      verificationNotice: searchFallbackNotice || undefined,
+      verificationNotice: finalNotice,
       modelUsed: activeModel,
       searchUsed: usedSearch,
     });

@@ -521,37 +521,46 @@ function TimerWheelColumn({
     }
   }, [value, active, count]);
 
+  const scrollRafRef = useRef<number | null>(null);
+
   useEffect(() => {
     return () => {
       if (recenterTimerRef.current !== null) {
         window.clearTimeout(recenterTimerRef.current);
       }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
     };
   }, []);
 
   const handleScroll = () => {
-    const el = listRef.current;
-    if (!el || syncingRef.current) return;
-    const centerIdx = Math.round(el.scrollTop / WHEEL_ITEM_HEIGHT) + 1;
-    const nextVal = ((centerIdx % count) + count) % count;
-    if (nextVal !== value) {
-      onChange(nextVal);
-    }
-    if (recenterTimerRef.current !== null) {
-      window.clearTimeout(recenterTimerRef.current);
-    }
-    recenterTimerRef.current = window.setTimeout(() => {
-      if (!listRef.current) return;
-      const settledIdx = Math.round(listRef.current.scrollTop / WHEEL_ITEM_HEIGHT) + 1;
-      if (settledIdx < count || settledIdx >= count * 2) {
-        const settledVal = ((settledIdx % count) + count) % count;
-        syncingRef.current = true;
-        listRef.current.scrollTop = (count + settledVal - 1) * WHEEL_ITEM_HEIGHT;
-        requestAnimationFrame(() => {
-          syncingRef.current = false;
-        });
+    if (syncingRef.current || scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = listRef.current;
+      if (!el || syncingRef.current) return;
+      const centerIdx = Math.round(el.scrollTop / WHEEL_ITEM_HEIGHT) + 1;
+      const nextVal = ((centerIdx % count) + count) % count;
+      if (nextVal !== value) {
+        onChange(nextVal);
       }
-    }, 140);
+      if (recenterTimerRef.current !== null) {
+        window.clearTimeout(recenterTimerRef.current);
+      }
+      recenterTimerRef.current = window.setTimeout(() => {
+        if (!listRef.current) return;
+        const settledIdx = Math.round(listRef.current.scrollTop / WHEEL_ITEM_HEIGHT) + 1;
+        if (settledIdx < count || settledIdx >= count * 2) {
+          const settledVal = ((settledIdx % count) + count) % count;
+          syncingRef.current = true;
+          listRef.current.scrollTop = (count + settledVal - 1) * WHEEL_ITEM_HEIGHT;
+          requestAnimationFrame(() => {
+            syncingRef.current = false;
+          });
+        }
+      }, 140);
+    });
   };
 
   const stepBy = (delta: number) => {
@@ -735,13 +744,27 @@ export default function App() {
     };
   }, []);
 
-  // Persist state to primary localStorage, rolling shadow backup, and IndexedDB mirror
+  // Persist state to primary localStorage immediately and debounce IndexedDB mirror writes
+  // so rapid checkbox toggles or typing never cause storage-transaction jank.
+  const stateIdbTimerRef = useRef<number | null>(null);
   useEffect(() => {
     if (!hydrationDoneRef.current && !hasMeaningfulAppData(state)) {
       return;
     }
     saveAppStateToLocalStorage(state);
-    void saveAppStateToIndexedDB(state);
+    if (stateIdbTimerRef.current !== null) {
+      window.clearTimeout(stateIdbTimerRef.current);
+    }
+    stateIdbTimerRef.current = window.setTimeout(() => {
+      stateIdbTimerRef.current = null;
+      void saveAppStateToIndexedDB(stateRef.current);
+    }, 250);
+    return () => {
+      if (stateIdbTimerRef.current !== null) {
+        window.clearTimeout(stateIdbTimerRef.current);
+        stateIdbTimerRef.current = null;
+      }
+    };
   }, [state]);
 
   // Connectivity state
@@ -1529,7 +1552,8 @@ export default function App() {
   useEffect(() => {
     const syncClock = () => {
       const d = new Date();
-      setNowMinutes(d.getHours() * 60 + d.getMinutes());
+      const next = d.getHours() * 60 + d.getMinutes();
+      setNowMinutes((prev) => (prev === next ? prev : next));
     };
     const id = window.setInterval(syncClock, 30000);
     window.addEventListener('focus', syncClock);
@@ -2099,9 +2123,11 @@ export default function App() {
     showToast('Focus session saved');
   }, [nativeAndroid, showToast]);
 
-  // Persist focus timer state locally so active countdowns survive refresh
+  // Keep timerPayloadRef fresh on every change without writing to storage on every running tick.
+  // While running, `endAt` already preserves exact remaining time across refreshes and backgrounding.
+  const timerPersistTimerRef = useRef<number | null>(null);
   useEffect(() => {
-    const payload: StoredTimerState = {
+    timerPayloadRef.current = {
       durationSec,
       remainingSec,
       timerRunning,
@@ -2110,10 +2136,32 @@ export default function App() {
       focusSubject,
       focusTopic,
     };
-    timerPayloadRef.current = payload;
-    saveTimerStateToLocalStorage(payload);
-    void saveTimerStateToIndexedDB(payload);
   }, [durationSec, remainingSec, timerRunning, timerActive, focusSubject, focusTopic]);
+
+  useEffect(() => {
+    const persistNow = () => {
+      saveTimerStateToLocalStorage(timerPayloadRef.current);
+      void saveTimerStateToIndexedDB(timerPayloadRef.current);
+    };
+    if (timerPersistTimerRef.current !== null) {
+      window.clearTimeout(timerPersistTimerRef.current);
+      timerPersistTimerRef.current = null;
+    }
+    if (timerRunning) {
+      persistNow();
+      return;
+    }
+    timerPersistTimerRef.current = window.setTimeout(() => {
+      timerPersistTimerRef.current = null;
+      persistNow();
+    }, 180);
+    return () => {
+      if (timerPersistTimerRef.current !== null) {
+        window.clearTimeout(timerPersistTimerRef.current);
+        timerPersistTimerRef.current = null;
+      }
+    };
+  }, [durationSec, timerRunning, timerActive, focusSubject, focusTopic]);
 
   const remainingSecRef = useRef(remainingSec);
   remainingSecRef.current = remainingSec;
@@ -2128,7 +2176,7 @@ export default function App() {
     const tick = () => {
       if (!endAtRef.current) return;
       const secsLeft = Math.max(0, Math.ceil((endAtRef.current - Date.now()) / 1000));
-      setRemainingSec(secsLeft);
+      setRemainingSec((prev) => (prev === secsLeft ? prev : secsLeft));
       if (secsLeft <= 0 && !completedRef.current) {
         completedRef.current = true;
         endAtRef.current = null;
@@ -2495,6 +2543,54 @@ export default function App() {
   const nextSecondaryExam = useMemo(
     () => sortedSecondaryExams.find((ex) => ex.date >= today) || null,
     [sortedSecondaryExams, today]
+  );
+
+  // Memoize chat context props so RoutineAssistantChat skips re-rendering on timer ticks and unrelated UI updates.
+  const chatExamContext = useMemo(
+    () => ({
+      examName: effectiveExamName,
+      examStartDate: effectiveExamStartDate,
+      daysLeft: daysToFirstExam ?? 0,
+      papers: effectiveExams,
+      secondaryCount: sortedSecondaryExams.length,
+      secondaryExams: sortedSecondaryExams.slice(0, 10).map((e) => ({
+        title: e.title,
+        date: e.date,
+        subject: e.subject,
+        syllabus: e.syllabus,
+      })),
+    }),
+    [effectiveExamName, effectiveExamStartDate, daysToFirstExam, effectiveExams, sortedSecondaryExams]
+  );
+
+  const chatUpcomingTasks = useMemo(
+    () =>
+      state.tasks
+        .filter((t) => t.date >= today)
+        .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''))
+        .slice(0, 20)
+        .map((t) => ({
+          date: t.date,
+          time: t.time,
+          subject: t.subject,
+          title: t.title,
+          done: t.done,
+        })),
+    [state.tasks, today]
+  );
+
+  const chatRecentSessions = useMemo(
+    () =>
+      state.sessions
+        .slice(-15)
+        .reverse()
+        .map((s) => ({
+          date: s.date,
+          subject: s.subject,
+          topic: s.topic,
+          minutes: s.minutes,
+        })),
+    [state.sessions]
   );
 
   const addSecondaryExam = (e: React.FormEvent) => {
@@ -3779,13 +3875,9 @@ export default function App() {
             setActiveId={setActiveId}
             memory={memory}
             setMemory={setMemory}
-            examContext={{
-              examName: effectiveExamName,
-              examStartDate: effectiveExamStartDate,
-              daysLeft: daysToFirstExam ?? 0,
-              papers: effectiveExams,
-              secondaryCount: sortedSecondaryExams.length,
-            }}
+            examContext={chatExamContext}
+            upcomingTasks={chatUpcomingTasks}
+            recentSessions={chatRecentSessions}
             onApplyRoutineDays={applyRoutineDays}
             onApplyExamPlan={applyAiExamPlan}
             onResetRoutine={resetRoutineToDefault}
@@ -4074,6 +4166,14 @@ export default function App() {
                       value={value}
                       maxLength={200}
                       onChange={(e) => setMemory((prev) => ({ ...prev, [key]: e.target.value }))}
+                      onBlur={(e) => {
+                        const trimmed = e.target.value.trim();
+                        if (!trimmed) {
+                          setMemory((prev) => applyMemoryUpdate(prev, { remove: [key] }));
+                        } else if (trimmed !== e.target.value) {
+                          setMemory((prev) => ({ ...prev, [key]: trimmed }));
+                        }
+                      }}
                     />
                   </label>
                   <button

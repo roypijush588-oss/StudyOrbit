@@ -5,6 +5,7 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
+  Copy,
   ExternalLink,
   FileText,
   Globe,
@@ -12,6 +13,7 @@ import {
   Loader2,
   Mic,
   Paperclip,
+  Pencil,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -31,6 +33,7 @@ import { Capacitor } from '@capacitor/core';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
 import { apiUrl } from '../utils/api';
 import { PlanDaySwiper } from './PlanDaySwiper';
+import { formatDayText, orderPlanDays } from '../utils/planDays';
 import {
   applyMemoryUpdate,
   newSessionId,
@@ -121,7 +124,26 @@ interface RoutineAssistantChatProps {
     daysLeft: number;
     papers?: ExamItem[];
     secondaryCount?: number;
+    secondaryExams?: Array<{
+      title: string;
+      date: string;
+      subject: string;
+      syllabus?: string;
+    }>;
   };
+  upcomingTasks?: Array<{
+    date: string;
+    time?: string;
+    subject: string;
+    title: string;
+    done: boolean;
+  }>;
+  recentSessions?: Array<{
+    date: string;
+    subject: string;
+    topic: string;
+    minutes: number;
+  }>;
   onApplyRoutineDays: (days: DayPlanData[]) => void;
   onApplyExamPlan: (proposal: ExamPlanProposal) => void;
   onResetRoutine: () => void;
@@ -216,18 +238,35 @@ const renderFormattedText = (text: string): React.ReactNode => {
   });
 };
 
-// Short text form of a proposal, so follow-up messages still know its times.
+// Short text form of a proposal, so follow-up messages still know all of its times.
 const planNote = (m: ChatMessage): string | undefined => {
   const days = m.routineProposal?.days || m.examPlanProposal?.days || [];
   if (days.length === 0) return undefined;
-  // Every day, so "change Friday's plan" has something to refer to.
-  const perDay = Math.floor(1900 / days.length);
+  const perDay = Math.max(240, Math.floor(4800 / days.length));
   return days
-    .map((d) => `${d.label}: ${d.slots.map((s) => `${s.start} ${s.title}`).join('; ')}`.slice(0, perDay))
-    .join('\n');
+    .map((d) =>
+      `${d.date ? `${d.label} (${d.date})` : d.label}: ${d.slots.map((s) => `${s.start}${s.end ? `-${s.end}` : ''} ${s.title}`).join('; ')}`.slice(0, perDay)
+    )
+    .join('\n')
+    .slice(0, 4900);
 };
 
-export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
+// Full plain-text form of an AI response so Copy includes any proposed plan days.
+const buildAssistantCopyText = (m: ChatMessage): string => {
+  const parts: string[] = [];
+  if (m.text.trim()) parts.push(m.text.trim());
+  const days = m.examPlanProposal?.days || m.routineProposal?.days || [];
+  if (days.length > 0) {
+    const header = m.examPlanProposal
+      ? `${m.examPlanProposal.examName} (${m.examPlanProposal.examStartDate})`
+      : m.routineProposal?.summary || 'Study Routine';
+    const formattedDays = orderPlanDays(days).map((d) => formatDayText(d));
+    parts.push(`${header}\n\n${formattedDays.join('\n\n')}`);
+  }
+  return parts.join('\n\n');
+};
+
+const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
   todayISO,
   currentWeeklySystem,
   scheduleExceptions,
@@ -239,6 +278,8 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   memory,
   setMemory,
   examContext,
+  upcomingTasks,
+  recentSessions,
   onApplyRoutineDays,
   onApplyExamPlan,
   onResetRoutine,
@@ -251,13 +292,21 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   const updateChat = (
     id: string,
     change: (prev: ChatMessage[]) => ChatMessage[],
-    create = false
+    create = false,
+    meta?: { topic?: string; summary?: string }
   ) => {
     setSessions((prev) => {
       const current = prev.find((s) => s.id === id);
       if (!current && !create) return prev;
       const next = change(current?.messages || []);
-      const session = { id, title: sessionTitle(next), topic: current?.topic, summary: current?.summary, updatedAt: Date.now(), messages: next };
+      const session = {
+        id,
+        title: sessionTitle(next),
+        topic: meta?.topic || current?.topic,
+        summary: meta?.summary || current?.summary,
+        updatedAt: Date.now(),
+        messages: next,
+      };
       return [session, ...prev.filter((s) => s.id !== id)];
     });
   };
@@ -277,6 +326,9 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   const [expandedProposals, setExpandedProposals] = useState<Record<string, boolean>>({});
   const [statusError, setStatusError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -285,19 +337,37 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const mountedRef = useRef(true);
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+  const sendControllerRef = useRef<AbortController | null>(null);
+  const userCancelledSendRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const prevActiveIdRef = useRef(activeId);
 
   useEffect(() => {
     setAttachments([]);
     setStatusError('');
+    setEditingMsgId(null);
+    setEditingText('');
   }, [activeId]);
 
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const switchedChat = prevActiveIdRef.current !== activeId;
+    prevActiveIdRef.current = activeId;
+    threadEndRef.current?.scrollIntoView({
+      behavior: switchedChat ? 'auto' : 'smooth',
+      block: 'end',
+    });
   }, [activeId, messages.length, sending]);
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (!input) {
+      el.style.height = '';
+      return;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
   }, [input]);
@@ -323,7 +393,15 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
   }, [settingsOpen]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      activeControllersRef.current.forEach((ctrl) => ctrl.abort());
+      activeControllersRef.current.clear();
+      sendControllerRef.current = null;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.onstop = null;
         mediaRecorderRef.current.stop();
@@ -332,6 +410,52 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       streamRef.current = null;
     };
   }, []);
+
+  const copyMessageText = async (msgId: string, text: string) => {
+    const fallbackCopy = (): boolean => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        return document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    };
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } else {
+        ok = fallbackCopy();
+      }
+    } catch {
+      ok = fallbackCopy();
+    }
+    if (!ok) {
+      onNotify('Could not copy message');
+      return;
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    setCopiedMsgId(msgId);
+    onNotify('Message copied');
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setCopiedMsgId(null);
+    }, 1800);
+  };
+
+  const cancelSending = () => {
+    if (!sendControllerRef.current) return;
+    userCancelledSendRef.current = true;
+    sendControllerRef.current.abort();
+  };
 
   const transcribeBlob = async (blob: Blob, label: string) => {
     if (blob.size > MAX_AUDIO_BYTES) {
@@ -345,6 +469,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       const rawMime = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
       const mimeType = rawMime === 'video/webm' ? 'audio/webm' : rawMime;
       const controller = new AbortController();
+      activeControllersRef.current.add(controller);
       const timeoutId = window.setTimeout(() => controller.abort(), 55000);
       let response: Response;
       try {
@@ -356,8 +481,11 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
         });
       } finally {
         window.clearTimeout(timeoutId);
+        activeControllersRef.current.delete(controller);
       }
+      if (!mountedRef.current) return;
       const payload = await response.json().catch(() => ({}));
+      if (!mountedRef.current) return;
       if (!response.ok) {
         if (typeof payload.error === 'string' && payload.error.trim()) {
           throw new Error(payload.error);
@@ -380,6 +508,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
       onNotify(`Transcribed ${label}`);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg =
         err instanceof DOMException && err.name === 'AbortError'
           ? 'Audio transcription timed out. Please try a shorter recording.'
@@ -388,7 +517,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
             : 'Audio transcription failed.';
       setStatusError(msg);
     } finally {
-      setTranscribing(false);
+      if (mountedRef.current) setTranscribing(false);
     }
   };
 
@@ -428,7 +557,11 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                 ? 'image/webp'
                 : lowerName.endsWith('.gif')
                   ? 'image/gif'
-                  : '';
+                  : lowerName.endsWith('.heic')
+                    ? 'image/heic'
+                    : lowerName.endsWith('.heif')
+                      ? 'image/heif'
+                      : '';
 
       try {
         if (inferredImageMime) {
@@ -523,6 +656,10 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     setStatusError('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       const mimeType =
         typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/webm')
@@ -586,31 +723,65 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     }
   };
 
-  const sendMessage = async (overrideText?: string) => {
+  const sendMessage = async (
+    overrideText?: string,
+    options?: { retryErrorId?: string; editMessageId?: string }
+  ) => {
+    const isRetry = Boolean(options?.retryErrorId);
+    const isEdit = Boolean(options?.editMessageId);
     const trimmed = (overrideText ?? input).trim();
-    if ((!trimmed && attachments.length === 0) || sending || transcribing) return;
-    const currentAttachments = attachments;
+    if (!isRetry && !isEdit && (!trimmed && attachments.length === 0)) return;
+    if (isEdit && !trimmed) return;
+    if (sending || transcribing) return;
+
+    const currentAttachments = isRetry || isEdit ? [] : attachments;
     const attachmentNames = currentAttachments.map((a) => a.name);
-
-    const userMessage: ChatMessage = {
-      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: 'user',
-      text: trimmed || 'Please create a balanced study routine from the attached file(s).',
-      attachmentNames: attachmentNames.length > 0 ? attachmentNames : undefined,
-      createdAt: Date.now(),
-    };
-
-    const nextHistory = [...messages.filter((m) => !m.isError), userMessage];
     const chatId = activeId;
-    updateChat(chatId, (prev) => [...prev, userMessage], true);
+    const activeSession = sessions.find((s) => s.id === chatId);
+    const restoreDraftText = !isRetry && !isEdit ? trimmed : '';
+    let pendingUserMsgId: string | null = null;
+
+    let nextHistory: ChatMessage[];
+    if (isRetry) {
+      nextHistory = messages.filter((m) => !m.isError && m.id !== options?.retryErrorId);
+      if (nextHistory.length === 0) return;
+      updateChat(chatId, (prev) => prev.filter((m) => m.id !== options?.retryErrorId));
+    } else if (isEdit) {
+      const editIdx = messages.findIndex((m) => m.id === options?.editMessageId && m.role === 'user');
+      if (editIdx === -1) return;
+      const updatedUserMsg: ChatMessage = {
+        ...messages[editIdx],
+        text: trimmed,
+        createdAt: Date.now(),
+      };
+      nextHistory = [...messages.slice(0, editIdx).filter((m) => !m.isError), updatedUserMsg];
+      updateChat(chatId, () => nextHistory);
+      setEditingMsgId(null);
+      setEditingText('');
+    } else {
+      const userMessage: ChatMessage = {
+        id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        text: trimmed || 'Please create a balanced study routine from the attached file(s).',
+        attachmentNames: attachmentNames.length > 0 ? attachmentNames : undefined,
+        createdAt: Date.now(),
+      };
+      pendingUserMsgId = userMessage.id;
+      nextHistory = [...messages.filter((m) => !m.isError), userMessage];
+      updateChat(chatId, (prev) => [...prev, userMessage], true);
+      setInput('');
+      setAttachments([]);
+    }
+
+    userCancelledSendRef.current = false;
     setSendingId(chatId);
-    setInput('');
-    setAttachments([]);
     setStatusError('');
     setSending(true);
 
     try {
       const controller = new AbortController();
+      sendControllerRef.current = controller;
+      activeControllersRef.current.add(controller);
       const timeoutId = window.setTimeout(() => controller.abort(), 55000);
       let response: Response;
       try {
@@ -623,16 +794,27 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
             todayISO,
             nowTime: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
             currentRoutine: currentWeeklySystem,
+            scheduleExceptions,
             customDayKeys,
             memory,
-            topic: sessions.find((s) => s.id === chatId)?.topic,
-            chatSummary: sessions.find((s) => s.id === chatId)?.summary,
+            topic: activeSession?.topic,
+            chatSummary: activeSession?.summary,
             recentTopics: sessions
               .filter((s) => s.id !== chatId && s.topic)
               .slice(0, 5)
               .map((s) => s.topic),
+            recentChats: sessions
+              .filter((s) => s.id !== chatId && (s.topic || s.summary || s.title))
+              .slice(0, 4)
+              .map((s) => ({
+                title: s.title,
+                topic: s.topic,
+                summary: s.summary,
+              })),
             examContext,
-            messages: nextHistory.slice(-40).map((m) => ({
+            upcomingTasks,
+            recentSessions,
+            messages: nextHistory.slice(-50).map((m) => ({
               role: m.role,
               text: m.text,
               attachmentNames: m.attachmentNames,
@@ -650,9 +832,15 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
         });
       } finally {
         window.clearTimeout(timeoutId);
+        activeControllersRef.current.delete(controller);
+        if (sendControllerRef.current === controller) {
+          sendControllerRef.current = null;
+        }
       }
 
+      if (!mountedRef.current || userCancelledSendRef.current) return;
       const payload = await response.json().catch(() => ({}));
+      if (!mountedRef.current || userCancelledSendRef.current) return;
       if (!response.ok) {
         if (typeof payload.error === 'string' && payload.error.trim()) {
           throw new Error(payload.error);
@@ -690,27 +878,43 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
           payload.memoryUpdate.set &&
           typeof payload.memoryUpdate.set === 'object' &&
           !Array.isArray(payload.memoryUpdate.set)
-            ? payload.memoryUpdate.set
+            ? (payload.memoryUpdate.set as Record<string, unknown>)
             : null;
-        const hasValidSet = Boolean(
-          setObj && Object.values(setObj).some((v) => typeof v === 'string' && v.trim().length > 0)
-        );
+        const savedLabels = setObj
+          ? Object.entries(setObj)
+              .filter(([, v]) => typeof v === 'string' && v.trim().length > 0)
+              .map(([k]) => k.replace(/_/g, ' '))
+          : [];
         setMemory((prev) => applyMemoryUpdate(prev, payload.memoryUpdate));
-        if (hasValidSet) onNotify('Saved to memory');
+        if (savedLabels.length > 0) {
+          const preview = savedLabels.slice(0, 3).join(', ');
+          onNotify(
+            savedLabels.length > 3
+              ? `Remembered: ${preview} +${savedLabels.length - 3}`
+              : `Remembered: ${preview}`
+          );
+        }
       }
-      updateChat(chatId, (prev) => [...prev, assistantMessage]);
       const nextTopic = typeof payload.topic === 'string' ? payload.topic.trim() : '';
       const summary = typeof payload.chatSummary === 'string' ? payload.chatSummary.trim() : '';
-      if (nextTopic || summary) {
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === chatId
-              ? { ...s, ...(nextTopic ? { topic: nextTopic } : {}), ...(summary ? { summary } : {}) }
-              : s
-          )
-        );
-      }
+      updateChat(
+        chatId,
+        (prev) => [...prev, assistantMessage],
+        false,
+        nextTopic || summary ? { ...(nextTopic ? { topic: nextTopic } : {}), ...(summary ? { summary } : {}) } : undefined
+      );
     } catch (err) {
+      if (!mountedRef.current) return;
+      if (userCancelledSendRef.current) {
+        if (pendingUserMsgId) {
+          updateChat(chatId, (prev) => prev.filter((m) => m.id !== pendingUserMsgId));
+          if (restoreDraftText) setInput(restoreDraftText);
+          onNotify('Message canceled');
+        } else {
+          onNotify('Stopped reply');
+        }
+        return;
+      }
       const msg =
         err instanceof DOMException && err.name === 'AbortError'
           ? 'The AI request timed out. Please try again or switch to Fast mode.'
@@ -728,8 +932,12 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
         },
       ]);
     } finally {
-      setSending(false);
-      setSendingId('');
+      userCancelledSendRef.current = false;
+      sendControllerRef.current = null;
+      if (mountedRef.current) {
+        setSending(false);
+        setSendingId('');
+      }
     }
   };
 
@@ -974,7 +1182,93 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                       ))}
                     </div>
                   )}
-                  <div className="routine-chat-msg-text">{renderFormattedText(msg.text)}</div>
+                  {editingMsgId === msg.id ? (
+                    <div className="routine-chat-edit-wrap">
+                      <textarea
+                        className="routine-chat-edit-input"
+                        rows={2}
+                        value={editingText}
+                        autoFocus
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setEditingMsgId(null);
+                            setEditingText('');
+                          } else if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void sendMessage(editingText, { editMessageId: msg.id });
+                          }
+                        }}
+                        aria-label="Edit message"
+                      />
+                      <div className="routine-chat-edit-actions">
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => {
+                            setEditingMsgId(null);
+                            setEditingText('');
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="primary-btn small-btn"
+                          disabled={!editingText.trim() || sending || transcribing}
+                          onClick={() => void sendMessage(editingText, { editMessageId: msg.id })}
+                        >
+                          Save & send
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="routine-chat-msg-text">{renderFormattedText(msg.text)}</div>
+                      {msg.role === 'user' && (
+                        <div className="routine-chat-msg-actions">
+                          <button
+                            type="button"
+                            className="routine-chat-action-btn"
+                            disabled={sending || transcribing}
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditingText(msg.text);
+                            }}
+                            aria-label="Edit message"
+                            title="Edit message"
+                          >
+                            <Pencil size={13} />
+                            <span>Edit</span>
+                          </button>
+                        </div>
+                      )}
+                      {msg.role === 'assistant' && !msg.isError && (
+                        <div className="routine-chat-msg-actions">
+                          <button
+                            type="button"
+                            className="routine-chat-action-btn"
+                            onClick={() => void copyMessageText(msg.id, buildAssistantCopyText(msg))}
+                            aria-label={copiedMsgId === msg.id ? 'Copied' : 'Copy response'}
+                            title="Copy response"
+                          >
+                            {copiedMsgId === msg.id ? <Check size={13} /> : <Copy size={13} />}
+                            <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {msg.isError && !sending && (
+                    <button
+                      type="button"
+                      className="small-btn routine-chat-retry-btn"
+                      onClick={() => void sendMessage(undefined, { retryErrorId: msg.id })}
+                    >
+                      <RotateCcw size={13} /> Retry
+                    </button>
+                  )}
 
                   {msg.verificationNotice && (
                   <div className="routine-chat-verify-notice">
@@ -1214,12 +1508,19 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
 
                       {ep.days.length > 0 && (
-                        <PlanDaySwiper
-                          days={ep.days}
-                          todayISO={todayISO}
-                          onChangeDay={changeDay}
-                          onNotify={onNotify}
-                        />
+                        <>
+                          <PlanDaySwiper
+                            days={ep.days}
+                            todayISO={todayISO}
+                            onChangeDay={changeDay}
+                            onNotify={onNotify}
+                          />
+                          {ep.days.length === 1 && (
+                            <div className="routine-proposal-day-meta">
+                              Only {ep.days[0].label} is in this saved plan — ask for all 7 days to get the full week.
+                            </div>
+                          )}
+                        </>
                       )}
 
                       <div className="routine-proposal-actions">
@@ -1336,9 +1637,9 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
               <div className="routine-chat-bubble routine-chat-typing">
                 <Loader2 size={14} className="routine-chat-spin" />
                 <span>
-                  {model === 'gemini-helium' && researchMode !== 'off'
-                    ? 'Researching exam details & building your plan…'
-                    : 'Building your study plan…'}
+                  {model === 'gemini-helium'
+                    ? 'Understanding your message & memory…'
+                    : 'Replying quickly…'}
                 </span>
               </div>
             </div>
@@ -1445,15 +1746,27 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                   {recording ? <Square size={14} /> : <Mic size={17} />}
                 </button>
               </div>
-              <button
-                type="button"
-                className="routine-chat-send-btn"
-                onClick={() => void sendMessage()}
-                disabled={sending || transcribing || (!input.trim() && attachments.length === 0)}
-                aria-label="Send message"
-              >
-                {sending ? <Loader2 size={16} className="routine-chat-spin" /> : <ArrowUp size={18} />}
-              </button>
+              {sending && sendingId === activeId ? (
+                <button
+                  type="button"
+                  className="routine-chat-send-btn routine-chat-cancel-btn"
+                  onClick={cancelSending}
+                  aria-label="Cancel sending"
+                  title="Cancel sending"
+                >
+                  <Square size={13} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="routine-chat-send-btn"
+                  onClick={() => void sendMessage()}
+                  disabled={sending || transcribing || (!input.trim() && attachments.length === 0)}
+                  aria-label="Send message"
+                >
+                  <ArrowUp size={18} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -1465,3 +1778,5 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     </div>
   );
 };
+
+export const RoutineAssistantChat = React.memo(RoutineAssistantChatInner);

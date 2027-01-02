@@ -8,6 +8,7 @@ import {
   msUntilNextLocalMidnight,
   resolveSessionDate,
   shiftCalendarDate,
+  toISODateInTimeZone,
 } from '../src/utils/weeklyCycle';
 import type { FocusSession } from '../src/utils/storage';
 
@@ -184,4 +185,9 @@ test('msUntilNextLocalMidnight returns positive delay until next day start', () 
   const late = new Date(2026, 11, 27, 23, 59, 0, 0);
   const ms = msUntilNextLocalMidnight(late);
   assert.ok(ms >= 60_000 && ms <= 61_000);
+});
+
+test('toISODateInTimeZone falls back safely on invalid timezone strings', () => {
+  const d = new Date(2026, 11, 27, 12, 0, 0);
+  assert.equal(toISODateInTimeZone(d, 'Invalid/Timezone'), '2026-12-27');
 });

@@ -142,9 +142,16 @@ export function mergeChatSessions<M extends StoredMessage>(
     if (!prev || s.updatedAt >= prev.updatedAt) {
       byId.set(s.id, {
         ...s,
-        // The cloud copy has no chat notes, so keep the ones from this device.
+        // Cloud copies do not store chat notes, so keep whichever copy has them.
         ...(!s.summary && prev?.summary ? { summary: prev.summary } : {}),
+        ...(!s.topic && prev?.topic ? { topic: prev.topic } : {}),
         messages: s.messages.slice(-maxMessages),
+      });
+    } else if (!prev.summary && s.summary) {
+      byId.set(s.id, {
+        ...prev,
+        summary: s.summary,
+        ...(!prev.topic && s.topic ? { topic: s.topic } : {}),
       });
     }
   }

@@ -7,8 +7,70 @@ const MAX_MEMORY_ITEMS = 60;
 // Facts every plan depends on; they are never dropped to make room.
 const CORE_KEYS = new Set([
   'wake_time', 'bed_time', 'night_sleep', 'day_nap', 'total_sleep', 'class_level',
-  'board', 'weak_subject', 'goal', 'language', 'reply_style',
+  'board', 'exam_name', 'exam_date', 'subjects', 'strong_subject', 'weak_subject',
+  'school_time', 'tuition_time', 'study_hours', 'preferred_time', 'goal',
+  'language', 'reply_style', 'name',
 ]);
+
+const MEMORY_KEY_ALIASES: Record<string, string> = {
+  wake: 'wake_time',
+  wakeup: 'wake_time',
+  wakeup_time: 'wake_time',
+  waking_time: 'wake_time',
+  wake_up: 'wake_time',
+  wake_up_time: 'wake_time',
+  bed: 'bed_time',
+  bedtime: 'bed_time',
+  sleep_time: 'bed_time',
+  sleeping_time: 'bed_time',
+  night_sleep_hours: 'night_sleep',
+  nap: 'day_nap',
+  nap_time: 'day_nap',
+  afternoon_nap: 'day_nap',
+  sleep: 'total_sleep',
+  sleep_duration: 'total_sleep',
+  total_sleep_hours: 'total_sleep',
+  class: 'class_level',
+  grade: 'class_level',
+  standard: 'class_level',
+  exam: 'exam_name',
+  target_exam: 'exam_name',
+  upcoming_exam: 'exam_name',
+  weak_subjects: 'weak_subject',
+  hard_subject: 'weak_subject',
+  difficult_subject: 'weak_subject',
+  strong_subjects: 'strong_subject',
+  favourite_subject: 'strong_subject',
+  favorite_subject: 'strong_subject',
+  school: 'school_time',
+  school_hours: 'school_time',
+  tuition: 'tuition_time',
+  coaching: 'tuition_time',
+  coaching_time: 'tuition_time',
+  daily_study_hours: 'study_hours',
+  study_target: 'study_hours',
+  reply_language: 'language',
+  preferred_language: 'language',
+  response_style: 'reply_style',
+  answer_style: 'reply_style',
+  tone: 'reply_style',
+  student_name: 'name',
+};
+
+const BENGALI_KEY_ALIASES: Array<[RegExp, string]> = [
+  [/ঘুম|শোয়া|শোয়া/, 'total_sleep'],
+  [/ওঠা|উঠ/, 'wake_time'],
+  [/ক্লাস|শ্রেণি|শ্রেণী/, 'class_level'],
+  [/পরীক্ষা/, 'exam_name'],
+  [/ভাষা/, 'language'],
+  [/লক্ষ্য/, 'goal'],
+  [/স্কুল/, 'school_time'],
+  [/টিউশন|কোচিং/, 'tuition_time'],
+  [/দুর্বল|কঠিন/, 'weak_subject'],
+  [/ভালো|সহজ/, 'strong_subject'],
+  [/নাম/, 'name'],
+];
+
 const MAX_SESSION_MESSAGES = 60;
 
 export interface StoredMessage {
@@ -52,11 +114,15 @@ const write = (key: string, value: unknown): boolean => {
   }
 };
 
-const isMessage = (m: any): boolean =>
-  Boolean(m) &&
-  typeof m.id === 'string' &&
-  typeof m.text === 'string' &&
-  (m.role === 'user' || m.role === 'assistant');
+const isMessage = (m: unknown): m is StoredMessage => {
+  if (!m || typeof m !== 'object') return false;
+  const candidate = m as Record<string, unknown>;
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.text === 'string' &&
+    (candidate.role === 'user' || candidate.role === 'assistant')
+  );
+};
 
 export const newSessionId = (): string =>
   `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -92,7 +158,7 @@ export function loadSessions<M extends StoredMessage = StoredMessage>(): ChatSes
         id: s.id,
         title,
         ...(topic ? { topic } : {}),
-        ...(typeof s.summary === 'string' && s.summary ? { summary: s.summary } : {}),
+        ...(typeof s.summary === 'string' && s.summary.trim() ? { summary: s.summary.trim() } : {}),
         updatedAt,
         messages: cleanMsgs,
       });
@@ -137,9 +203,17 @@ export function saveSessions<M extends StoredMessage>(sessions: ChatSession<M>[]
 export function loadMemory(): ChatMemory {
   const raw = read(MEMORY_KEY);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  return Object.fromEntries(
-    Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string')
-  );
+  const out: ChatMemory = {};
+  for (const [rawKey, rawValue] of Object.entries(raw)) {
+    if (typeof rawValue !== 'string') continue;
+    const value = rawValue.trim().slice(0, 200);
+    if (!value) continue;
+    const key = normalizeMemoryKey(rawKey);
+    if (!key) continue;
+    delete out[key];
+    out[key] = value;
+  }
+  return out;
 }
 
 export const saveMemory = (memory: ChatMemory): void => {
@@ -149,23 +223,82 @@ export const saveMemory = (memory: ChatMemory): void => {
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const isBlockedKey = (key: string): boolean => BLOCKED_KEYS.has(key) || key in Object.prototype;
 
+const shortKeyHash = (raw: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+};
+
+export function normalizeMemoryKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed || isBlockedKey(trimmed)) return '';
+  if (/^note_[a-zA-Z0-9_\-]+$/.test(trimmed)) return trimmed.slice(0, 40);
+  const lower = trimmed.toLowerCase();
+  if (isBlockedKey(lower)) return '';
+  const snake = lower
+    .replace(/[^a-z0-9_\-\s]+/g, '_')
+    .replace(/[\s\-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  if (snake) {
+    if (isBlockedKey(snake)) return '';
+    return MEMORY_KEY_ALIASES[snake] || snake;
+  }
+  for (const [pattern, canonical] of BENGALI_KEY_ALIASES) {
+    if (pattern.test(trimmed)) return canonical;
+  }
+  return `fact_${shortKeyHash(trimmed)}`;
+}
+
 export function applyMemoryUpdate(memory: ChatMemory, update: MemoryUpdate): ChatMemory {
-  const next: ChatMemory = { ...memory };
+  const next: ChatMemory = {};
+  for (const [rawKey, rawValue] of Object.entries(memory)) {
+    if (typeof rawValue !== 'string') continue;
+    const value = rawValue.trim().slice(0, 200);
+    if (!value) continue;
+    const key = normalizeMemoryKey(rawKey);
+    if (!key) continue;
+    delete next[key];
+    next[key] = value;
+  }
+
+  const normalizedSetEntries: Array<[string, string]> = [];
+  const keysBeingSet = new Set<string>();
   if (update.set && typeof update.set === 'object' && !Array.isArray(update.set)) {
     for (const [rawKey, rawValue] of Object.entries(update.set)) {
-      const key = rawKey.trim().slice(0, 40);
-      if (!key || isBlockedKey(key) || typeof rawValue !== 'string') continue;
-      const value = rawValue.trim().slice(0, 200);
-      if (!value) continue;
-      delete next[key]; // re-adding marks it as the newest
-      next[key] = value;
+      if (typeof rawValue !== 'string') continue;
+      const key = normalizeMemoryKey(rawKey);
+      const value = rawValue.trim().replace(/\s+/g, ' ').slice(0, 200);
+      if (!key || !value) continue;
+      keysBeingSet.add(key);
+      normalizedSetEntries.push([key, value]);
     }
   }
+
+  // Apply removals first, and never delete a key that is being freshly set in the same update.
   for (const rawKey of Array.isArray(update.remove) ? update.remove : []) {
-    const key = typeof rawKey === 'string' ? rawKey.trim() : '';
-    if (key && !isBlockedKey(key)) delete next[key];
+    if (typeof rawKey !== 'string') continue;
+    const trimmed = rawKey.trim();
+    if (!trimmed || isBlockedKey(trimmed)) continue;
+    const key = normalizeMemoryKey(trimmed);
+    if (key && !keysBeingSet.has(key)) {
+      delete next[key];
+    }
+    if (!isBlockedKey(trimmed) && !keysBeingSet.has(trimmed)) {
+      delete next[trimmed];
+    }
   }
-  // The oldest facts make room for new ones.
+
+  for (const [key, value] of normalizedSetEntries) {
+    delete next[key]; // re-adding marks it as the newest
+    next[key] = value;
+  }
+
+  // The oldest non-core facts make room for new ones.
   const entries = Object.entries(next);
   let excess = entries.length - MAX_MEMORY_ITEMS;
   return Object.fromEntries(entries.filter(([key]) => CORE_KEYS.has(key) || excess-- <= 0));

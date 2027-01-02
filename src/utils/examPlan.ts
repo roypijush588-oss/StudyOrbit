@@ -553,6 +553,7 @@ export const generatePersonalizedPlan = (options: {
   customExams?: ExamItem[];
   includeMilestoneTasks?: boolean;
 }): PersonalizedStudyPlanResult => {
+  const todayISO = isValidISODate(options.todayISO) ? options.todayISO : toISODate(new Date());
   const examStartDate = isValidISODate(options.examStartDate)
     ? options.examStartDate
     : '2027-03-02';
@@ -564,7 +565,7 @@ export const generatePersonalizedPlan = (options: {
   const rawExams =
     normalizedCustom.length > 0 ? normalizedCustom : generateExamSchedule(examStartDate);
   const effectiveStartDate = rawExams[0]?.date || examStartDate;
-  const daysUntilExam = Math.max(0, daysBetweenISO(options.todayISO, effectiveStartDate));
+  const daysUntilExam = Math.max(0, daysBetweenISO(todayISO, effectiveStartDate));
   const intensityLabel =
     daysUntilExam <= 14
       ? 'Exam Sprint'
@@ -580,10 +581,10 @@ export const generatePersonalizedPlan = (options: {
     daysUntilExam,
     intensityLabel,
     exams: rawExams,
-    phases: buildPhasesForTimeline(options.todayISO, effectiveStartDate),
+    phases: buildPhasesForTimeline(todayISO, effectiveStartDate),
     weeklySystem: buildWeeklyRoutineForTimeline(daysUntilExam),
     milestoneTasks: options.includeMilestoneTasks
-      ? buildMilestoneTasks(options.todayISO, rawExams, daysUntilExam)
+      ? buildMilestoneTasks(todayISO, rawExams, daysUntilExam)
       : [],
   };
 };

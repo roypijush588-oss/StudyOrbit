@@ -105,7 +105,10 @@ const sanitizeTasks = (raw: unknown): StudyTask[] => {
     const title = typeof item.title === 'string' ? item.title.trim() : '';
     if (!title) continue;
     const id =
-      typeof item.id === 'number' && Number.isFinite(item.id)
+      typeof item.id === 'number' &&
+      Number.isInteger(item.id) &&
+      item.id >= 1 &&
+      item.id <= 9999999999999
         ? item.id
         : Date.now() + i;
     const date =
@@ -123,7 +126,7 @@ const sanitizeTasks = (raw: unknown): StudyTask[] => {
         : undefined;
     const duration =
       typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0
-        ? Math.round(item.duration)
+        ? Math.min(1440, Math.round(item.duration))
         : 25;
     list.push({
       id,
@@ -640,7 +643,14 @@ const readFromIDB = async (recordKey: string): Promise<unknown> => {
       req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => resolve(null);
       tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
+      tx.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(null);
+      };
     } catch {
       db.close();
       resolve(null);
@@ -664,6 +674,10 @@ const writeToIDB = async (recordKey: string, value: unknown): Promise<void> => {
         db.close();
         resolve();
       };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
     } catch {
       db.close();
       resolve();
@@ -684,6 +698,10 @@ const deleteFromIDB = async (recordKey: string): Promise<void> => {
         resolve();
       };
       tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
         db.close();
         resolve();
       };
