@@ -241,7 +241,7 @@ public class StudyAlarmPlugin extends Plugin {
             return;
         }
 
-        AlarmNotificationHelper.scheduleFocusTimerAlarm(
+        boolean scheduled = AlarmNotificationHelper.scheduleFocusTimerAlarm(
             context,
             triggerAtMillis,
             durationSec,
@@ -250,7 +250,11 @@ public class StudyAlarmPlugin extends Plugin {
         );
 
         JSObject ret = buildStatePayload(context);
-        ret.put("scheduled", true);
+        ret.put("scheduled", scheduled);
+        if (!scheduled) {
+            ret.put("errorCode", AlarmNotificationHelper.ERROR_EXACT_ALARM_REQUIRED);
+            ret.put("error", AlarmNotificationHelper.EXACT_ALARM_PERMISSION_MESSAGE);
+        }
         call.resolve(ret);
     }
 
@@ -267,14 +271,19 @@ public class StudyAlarmPlugin extends Plugin {
         String time = call.getString("time", "19:00");
         Boolean enabled = call.getBoolean("enabled", true);
 
+        boolean scheduled = false;
         if (Boolean.FALSE.equals(enabled)) {
             AlarmNotificationHelper.cancelDailyReminderAlarm(context);
         } else {
-            AlarmNotificationHelper.scheduleDailyReminderAlarm(context, time);
+            scheduled = AlarmNotificationHelper.scheduleDailyReminderAlarm(context, time) > 0L;
         }
 
         JSObject ret = buildStatePayload(context);
-        ret.put("scheduled", Boolean.TRUE.equals(enabled));
+        ret.put("scheduled", Boolean.TRUE.equals(enabled) && scheduled);
+        if (Boolean.TRUE.equals(enabled) && !scheduled) {
+            ret.put("errorCode", AlarmNotificationHelper.ERROR_EXACT_ALARM_REQUIRED);
+            ret.put("error", AlarmNotificationHelper.EXACT_ALARM_PERMISSION_MESSAGE);
+        }
         call.resolve(ret);
     }
 
@@ -532,7 +541,12 @@ public class StudyAlarmPlugin extends Plugin {
         String mode = call.getString("mode", "alarm");
         long triggerAt = AlarmNotificationHelper.scheduleTestAlarm(context, delaySeconds, mode);
         JSObject ret = buildStatePayload(context);
+        ret.put("scheduled", triggerAt > 0L);
         ret.put("testTriggerAtMillis", triggerAt);
+        if (triggerAt <= 0L) {
+            ret.put("errorCode", AlarmNotificationHelper.ERROR_EXACT_ALARM_REQUIRED);
+            ret.put("error", AlarmNotificationHelper.EXACT_ALARM_PERMISSION_MESSAGE);
+        }
         call.resolve(ret);
     }
 

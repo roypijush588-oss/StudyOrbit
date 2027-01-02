@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'madhyamik-focus-';
-const CACHE_VERSION = 'v2-c1704801f9';
+const CACHE_VERSION = 'v2-77addc595e';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_URLS = [
@@ -9,11 +9,11 @@ const PRECACHE_URLS = [
   "/assets/bricolage-grotesque-latin-ext-wght-normal-C9D8_D4y.woff2",
   "/assets/bricolage-grotesque-latin-wght-normal-icZdXV1O.woff2",
   "/assets/bricolage-grotesque-vietnamese-wght-normal-Cu4hhym5.woff2",
+  "/assets/index-B58v4wqs.js",
   "/assets/index-BFsVC0A-.css",
-  "/assets/index-daOC8r46.js",
   "/assets/instrument-sans-latin-ext-wght-normal-Bq59TKT7.woff2",
   "/assets/instrument-sans-latin-wght-normal-C3if3YWj.woff2",
-  "/assets/web-PycYITm_.js",
+  "/assets/web-Ciez5wVr.js",
   "/icon-192.png",
   "/icon-512.png",
   "/icon.svg",

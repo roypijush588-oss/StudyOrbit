@@ -6,10 +6,17 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.PowerManager;
+import android.util.Log;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import java.util.HashMap;
+import java.util.Map;
 
 public class AlarmReceiver extends BroadcastReceiver {
+
+    private static final String TAG = "StudyOrbitAlarmReceiver";
+    private static final long DUPLICATE_TRIGGER_WINDOW_MS = 2_500L;
+    private static final Map<String, Long> LAST_RING_TIMESTAMP_BY_TYPE = new HashMap<>();
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -28,16 +35,36 @@ public class AlarmReceiver extends BroadcastReceiver {
         }
     }
 
+    private static synchronized boolean isDuplicateRingTrigger(String alarmType, long nowMillis) {
+        Long last = LAST_RING_TIMESTAMP_BY_TYPE.get(alarmType);
+        if (last != null && (nowMillis - last) >= 0L && (nowMillis - last) < DUPLICATE_TRIGGER_WINDOW_MS) {
+            return true;
+        }
+        LAST_RING_TIMESTAMP_BY_TYPE.put(alarmType, nowMillis);
+        return false;
+    }
+
+    private static synchronized void clearRingTriggerTimestamp(String alarmType) {
+        if (alarmType != null) {
+            LAST_RING_TIMESTAMP_BY_TYPE.remove(alarmType);
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private void handleTrigger(Context context, Intent intent) {
-        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         PowerManager.WakeLock wakeLock = null;
-        if (pm != null) {
-            wakeLock = pm.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "MadhyamikFocus:AlarmReceiverWakeLock"
-            );
-            wakeLock.acquire(10_000L);
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "MadhyamikFocus:AlarmReceiverWakeLock"
+                );
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire(10_000L);
+            }
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to acquire AlarmReceiver WakeLock", e);
         }
 
         try {
@@ -99,17 +126,26 @@ public class AlarmReceiver extends BroadcastReceiver {
             }
 
             long now = System.currentTimeMillis();
+            if (isDuplicateRingTrigger(alarmType, now)) {
+                Log.w(TAG, "Ignoring duplicate alarm trigger for type=" + alarmType);
+                return;
+            }
+
             String title;
             String body;
 
             if (AlarmNotificationHelper.ALARM_TYPE_REMINDER.equals(alarmType)) {
                 if (!AlarmStore.isDailyReminderEnabled(context)) {
                     AlarmNotificationHelper.cancelDailyReminderAlarm(context);
+                    clearRingTriggerTimestamp(alarmType);
                     return;
                 }
                 String timeHHmm = AlarmStore.getDailyReminderTime(context);
                 AlarmStore.markDailyReminderFired(context, now);
-                AlarmNotificationHelper.scheduleDailyReminderAlarm(context, timeHHmm);
+                boolean rescheduled = AlarmNotificationHelper.scheduleDailyReminderAlarm(context, timeHHmm) > 0L;
+                if (!rescheduled) {
+                    Log.w(TAG, "Daily reminder fired but next exact alarm could not be scheduled (permission missing).");
+                }
 
                 title = "Madhyamik Focus · Study Time";
                 body = "Your daily study time (" +
@@ -157,7 +193,8 @@ public class AlarmReceiver extends BroadcastReceiver {
             try {
                 ContextCompat.startForegroundService(context, serviceIntent);
                 serviceStarted = true;
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                Log.e(TAG, "Failed to start AlarmService for type=" + alarmType, e);
                 serviceStarted = false;
             }
 
@@ -173,13 +210,23 @@ public class AlarmReceiver extends BroadcastReceiver {
                 );
                 try {
                     NotificationManagerCompat.from(context).notify(notifId, fallback);
-                } catch (SecurityException ignored) {}
+                } catch (SecurityException e) {
+                    Log.e(TAG, "Notification permission denied while posting fallback alarm", e);
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Failed to post fallback alarm notification", e);
+                }
             }
 
             emitUiEvent(context, "triggered", alarmType, title, body);
         } finally {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
+            if (wakeLock != null) {
+                try {
+                    if (wakeLock.isHeld()) {
+                        wakeLock.release();
+                    }
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Failed to release AlarmReceiver WakeLock", e);
+                }
             }
         }
     }
@@ -194,6 +241,7 @@ public class AlarmReceiver extends BroadcastReceiver {
             AlarmNotificationHelper.getNotificationIdForType(alarmType)
         );
 
+        clearRingTriggerTimestamp(alarmType);
         AlarmStore.clearRinging(context);
         context.stopService(new Intent(context, AlarmService.class));
         NotificationManagerCompat.from(context).cancel(notifId);

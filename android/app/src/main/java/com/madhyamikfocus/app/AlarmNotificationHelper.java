@@ -20,6 +20,7 @@ import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
@@ -33,6 +34,12 @@ import java.util.Random;
 import java.util.Set;
 
 public final class AlarmNotificationHelper {
+
+    private static final String TAG = "StudyOrbitAlarmHelper";
+    public static final String ERROR_EXACT_ALARM_REQUIRED =
+        "EXACT_ALARM_PERMISSION_REQUIRED";
+    public static final String EXACT_ALARM_PERMISSION_MESSAGE =
+        "Exact alarm permission is required. Enable \"Alarms & reminders\" for StudyOrbit in Android settings.";
 
     public static final String CHANNEL_FOCUS_ALARM = "madhyamik_focus_timer_alarm";
     public static final String CHANNEL_DAILY_REMINDER = "madhyamik_daily_study_reminder";
@@ -332,7 +339,7 @@ public final class AlarmNotificationHelper {
         return cal.getTimeInMillis();
     }
 
-    public static void scheduleFocusTimerAlarm(
+    public static boolean scheduleFocusTimerAlarm(
         Context context,
         long triggerAtMillis,
         int durationSec,
@@ -349,7 +356,7 @@ public final class AlarmNotificationHelper {
         intent.putExtra(EXTRA_SUBJECT, subject != null ? subject : "Study");
         intent.putExtra(EXTRA_TOPIC, topic != null ? topic : "");
 
-        scheduleExactAlarm(context, REQ_CODE_FOCUS_ALARM, triggerAtMillis, intent, true);
+        return scheduleExactAlarm(context, REQ_CODE_FOCUS_ALARM, triggerAtMillis, intent, true, true);
     }
 
     public static void cancelFocusTimerAlarm(Context context) {
@@ -369,8 +376,15 @@ public final class AlarmNotificationHelper {
         intent.setAction(ACTION_TRIGGER_ALARM);
         intent.putExtra(EXTRA_ALARM_TYPE, ALARM_TYPE_REMINDER);
 
-        scheduleExactAlarm(context, REQ_CODE_DAILY_REMINDER, nextTrigger, intent, true);
-        return nextTrigger;
+        boolean scheduled = scheduleExactAlarm(
+            context,
+            REQ_CODE_DAILY_REMINDER,
+            nextTrigger,
+            intent,
+            true,
+            true
+        );
+        return scheduled ? nextTrigger : 0L;
     }
 
     public static void cancelDailyReminderAlarm(Context context) {
@@ -434,7 +448,7 @@ public final class AlarmNotificationHelper {
         intent.putExtra(EXTRA_TASK_TIME, item.time);
         intent.putExtra(EXTRA_NOTIF_ID, getTaskNotifId(item.requestCode));
 
-        scheduleExactAlarm(context, item.requestCode, item.triggerAtMillis, intent, true);
+        scheduleExactAlarm(context, item.requestCode, item.triggerAtMillis, intent, true, false);
     }
 
     public static void cancelTaskAlarm(Context context, int requestCode) {
@@ -488,7 +502,7 @@ public final class AlarmNotificationHelper {
         Intent intent = new Intent(context, AlarmReceiver.class);
         intent.setAction(ACTION_TRIGGER_ALARM);
         intent.putExtra(EXTRA_ALARM_TYPE, ALARM_TYPE_MOTIVATIONAL);
-        scheduleExactAlarm(context, REQ_CODE_MOTIVATIONAL, triggerAtMillis, intent, false);
+        scheduleExactAlarm(context, REQ_CODE_MOTIVATIONAL, triggerAtMillis, intent, false, false);
     }
 
     public static void setMotivationalEnabledAndSync(Context context, boolean enabled) {
@@ -531,31 +545,34 @@ public final class AlarmNotificationHelper {
         Intent intent = new Intent(context, AlarmReceiver.class);
         intent.setAction(ACTION_TRIGGER_ALARM);
 
+        boolean scheduled;
         if ("task".equals(mode)) {
             intent.putExtra(EXTRA_ALARM_TYPE, ALARM_TYPE_TEST_TASK);
             intent.putExtra(EXTRA_TITLE, "History Chapter 3");
             intent.putExtra(EXTRA_TASK_TIME, "18:00");
-            scheduleExactAlarm(context, REQ_CODE_TEST_TASK, triggerAtMillis, intent, true);
+            scheduled = scheduleExactAlarm(context, REQ_CODE_TEST_TASK, triggerAtMillis, intent, true, false);
         } else if ("motivational".equals(mode)) {
             intent.putExtra(EXTRA_ALARM_TYPE, ALARM_TYPE_TEST_MOTIVATIONAL);
-            scheduleExactAlarm(context, REQ_CODE_TEST_MOTIVATIONAL, triggerAtMillis, intent, true);
+            scheduled = scheduleExactAlarm(context, REQ_CODE_TEST_MOTIVATIONAL, triggerAtMillis, intent, true, false);
         } else {
             intent.putExtra(EXTRA_ALARM_TYPE, ALARM_TYPE_TEST);
-            scheduleExactAlarm(context, REQ_CODE_TEST_ALARM, triggerAtMillis, intent, true);
+            scheduled = scheduleExactAlarm(context, REQ_CODE_TEST_ALARM, triggerAtMillis, intent, true, true);
         }
-        return triggerAtMillis;
+        return scheduled ? triggerAtMillis : 0L;
     }
 
-    private static void scheduleExactAlarm(
+    private static boolean scheduleExactAlarm(
         Context context,
         int requestCode,
         long triggerAtMillis,
         Intent receiverIntent,
-        boolean useAlarmClock
+        boolean useAlarmClock,
+        boolean requireExact
     ) {
         AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarmManager == null) {
-            return;
+            Log.e(TAG, "AlarmManager service unavailable for reqCode=" + requestCode);
+            return false;
         }
 
         PendingIntent alarmPi = PendingIntent.getBroadcast(
@@ -585,16 +602,31 @@ public final class AlarmNotificationHelper {
                 } else {
                     alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMillis, alarmPi);
                 }
-                return;
-            } catch (SecurityException ignored) {
-                // Fall through to idle-safe fallback below
+                return true;
+            } catch (SecurityException e) {
+                Log.e(TAG, "SecurityException scheduling exact alarm for reqCode=" + requestCode, e);
+                if (requireExact) {
+                    return false;
+                }
             }
+        } else if (requireExact) {
+            Log.w(
+                TAG,
+                "Exact alarm permission not granted; refusing inexact fallback for reqCode=" + requestCode
+            );
+            return false;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, alarmPi);
-        } else {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, alarmPi);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, alarmPi);
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, alarmPi);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to schedule inexact fallback alarm for reqCode=" + requestCode, e);
+            return false;
         }
     }
 

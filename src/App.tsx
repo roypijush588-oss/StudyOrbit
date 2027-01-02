@@ -836,7 +836,14 @@ export default function App() {
       }
 
       if (nativeAndroid) {
-        void scheduleNativeDailyReminder({ time: cleanTime, enabled: true });
+        void scheduleNativeDailyReminder({ time: cleanTime, enabled: true }).then((res) => {
+          if (res) {
+            setAlarmPermissions(res);
+          }
+          if (res && res.scheduled === false && res.errorCode === 'EXACT_ALARM_PERMISSION_REQUIRED') {
+            showToast(res.error || 'Enable "Alarms & reminders" for exact daily reminders');
+          }
+        });
         return;
       }
 
@@ -2214,12 +2221,26 @@ export default function App() {
         } else if (perm) {
           setAlarmPermissions(perm);
         }
-        await scheduleNativeFocusTimer({
+        const scheduledState = await scheduleNativeFocusTimer({
           triggerAtMillis: targetEndAt,
           durationSec,
           subject: focusSubject,
           topic: focusTopic.trim(),
         });
+        if (scheduledState) {
+          setAlarmPermissions(scheduledState);
+          if (
+            scheduledState.scheduled === false &&
+            scheduledState.errorCode === 'EXACT_ALARM_PERMISSION_REQUIRED'
+          ) {
+            showToast(
+              scheduledState.error ||
+                'Enable "Alarms & reminders" for exact background focus alarms'
+            );
+            const updatedPerm = await requestNativeExactAlarmPermission();
+            if (updatedPerm) setAlarmPermissions(updatedPerm);
+          }
+        }
       })();
     }
   };
@@ -3961,7 +3982,23 @@ export default function App() {
               )}
               {nativeAndroid && (
                 <>
-                  <button type="button" className="btn" onClick={async () => { await scheduleNativeTestAlarm(5, 'alarm'); showToast('Test alarm scheduled in 5s — you can minimize or lock screen'); }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={async () => {
+                      const res = await scheduleNativeTestAlarm(5, 'alarm');
+                      if (res) setAlarmPermissions(res);
+                      if (res && res.scheduled === false && res.errorCode === 'EXACT_ALARM_PERMISSION_REQUIRED') {
+                        showToast(
+                          res.error || 'Enable "Alarms & reminders" to schedule exact background test alarms'
+                        );
+                        const updatedPerm = await requestNativeExactAlarmPermission();
+                        if (updatedPerm) setAlarmPermissions(updatedPerm);
+                        return;
+                      }
+                      showToast('Test alarm scheduled in 5s — you can minimize or lock screen');
+                    }}
+                  >
                     Test alarm (5s)
                   </button>
                   <button type="button" className="btn" onClick={async () => { await scheduleNativeTestAlarm(5, 'task'); showToast('Test task reminder scheduled in 5s'); }}>

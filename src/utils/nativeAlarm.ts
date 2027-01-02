@@ -45,6 +45,8 @@ export interface NativeAlarmState extends AlarmPermissionStatus {
   title?: string;
   body?: string;
   scheduled?: boolean;
+  errorCode?: string;
+  error?: string;
   testTriggerAtMillis?: number;
 }
 
