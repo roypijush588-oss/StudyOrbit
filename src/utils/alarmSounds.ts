@@ -252,19 +252,50 @@ export const previewWebAlarmSound = (
   }
 };
 
+let activeAlarmAudioEl: HTMLAudioElement | null = null;
+let alarmCycleToken = 0;
+
+export const stopWebAlarmCycle = (): void => {
+  alarmCycleToken += 1;
+  if (activeAlarmAudioEl) {
+    try {
+      activeAlarmAudioEl.pause();
+      activeAlarmAudioEl.currentTime = 0;
+    } catch {
+      // Ignore cleanup errors
+    }
+    activeAlarmAudioEl.onended = null;
+    activeAlarmAudioEl.onerror = null;
+    activeAlarmAudioEl = null;
+  }
+};
+
 export const playWebAlarmCycle = (
   soundId: string,
   audioCtxRef: { current: AudioContext | null }
 ): void => {
+  stopWebAlarmCycle();
+  const cycleToken = alarmCycleToken;
   const option = getDemoSoundOption(soundId);
   let fellBack = false;
   const fallbackToSynth = () => {
-    if (fellBack) return;
+    if (fellBack || cycleToken !== alarmCycleToken) return;
     fellBack = true;
+    if (activeAlarmAudioEl) {
+      activeAlarmAudioEl.onended = null;
+      activeAlarmAudioEl.onerror = null;
+      activeAlarmAudioEl = null;
+    }
     playSynthAlarmPhrase(option.id, audioCtxRef);
   };
   try {
     const audio = new Audio(option.wavUrl);
+    activeAlarmAudioEl = audio;
+    audio.onended = () => {
+      if (activeAlarmAudioEl === audio) {
+        activeAlarmAudioEl = null;
+      }
+    };
     audio.onerror = fallbackToSynth;
     void audio.play().catch(fallbackToSynth);
   } catch {

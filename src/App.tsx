@@ -123,6 +123,7 @@ import {
   playWebAlarmCycle,
   previewWebAlarmSound,
   sanitizeAlarmSoundId,
+  stopWebAlarmCycle,
   stopWebAlarmPreview,
 } from './utils/alarmSounds';
 import { useFirebaseAuth } from './components/FirebaseProvider';
@@ -882,15 +883,19 @@ export default function App() {
       }
       const delayMs = Math.max(1000, next.getTime() - now.getTime());
       reminderTimeoutRef.current = window.setTimeout(() => {
-        if ('Notification' in window && Notification.permission === 'granted') {
-          new Notification('StudyOrbit', {
-            body: 'Your planned study time is here. Open your study plan and choose one small task.',
-          });
+        try {
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification('StudyOrbit', {
+              body: 'Your planned study time is here. Open your study plan and choose one small task.',
+            });
+          }
+        } catch {
+          // Notification constructor may throw in restricted WebViews
         }
         scheduleReminder(safeTime, true);
       }, delayMs);
     },
-    [nativeAndroid]
+    [nativeAndroid, showToast]
   );
 
   useEffect(() => {
@@ -1019,18 +1024,22 @@ export default function App() {
     if (editingTaskId !== null) {
       setState((prev) => ({
         ...prev,
-        tasks: prev.tasks.map((t) =>
-          t.id === editingTaskId
-            ? {
-                ...t,
-                date: taskDate,
-                time: cleanTime,
-                subject: taskSubject,
-                title: trimmed,
-                duration: taskDuration,
-              }
-            : t
-        ),
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== editingTaskId) return t;
+          const next: StudyTask = {
+            ...t,
+            date: taskDate,
+            subject: taskSubject,
+            title: trimmed,
+            duration: taskDuration,
+          };
+          if (cleanTime) {
+            next.time = cleanTime;
+          } else {
+            delete next.time;
+          }
+          return next;
+        }),
       }));
       setEditingTaskId(null);
       setTaskTitle('');
@@ -1306,6 +1315,14 @@ export default function App() {
             setConfirmDeleteChatId(null);
             setChatResetKey((n) => n + 1);
             setReminderInput(mergedState.reminderTime || '19:00');
+            setAddTaskModalOpen(false);
+            setEditingTaskId(null);
+            setExamPlanModalOpen(false);
+            setAddingSecondary(false);
+            setPendingRestore(null);
+            setManualBackup(null);
+            setConfirmClearOpen(false);
+            setDataActionError('');
           }
         }
         setCloudLastSyncedAt(formatSyncTime());
@@ -1796,6 +1813,7 @@ export default function App() {
   const stopTimerAlarm = useCallback(() => {
     setTimerAlarmActive(false);
     setNativeOverlayAlarm(null);
+    stopWebAlarmCycle();
     stopSoundPreview();
     if (nativeAndroid) {
       void dismissNativeAlarm();
@@ -2069,7 +2087,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
+  }, [nativeAndroid, showToast]);
 
   // Flush latest study state & timer snapshot immediately when app backgrounds or closes
   useEffect(() => {
@@ -2210,9 +2228,13 @@ export default function App() {
         }));
         showToast('Focus session saved');
         if (!nativeAndroid && 'Notification' in window && Notification.permission === 'granted') {
-          new Notification('Focus session complete', {
-            body: `${mins} minutes recorded for ${focusSubject}.`,
-          });
+          try {
+            new Notification('Focus session complete', {
+              body: `${mins} minutes recorded for ${focusSubject}.`,
+            });
+          } catch {
+            // Notification constructor may throw in restricted WebViews
+          }
         }
       }
     };

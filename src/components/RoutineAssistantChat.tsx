@@ -909,6 +909,7 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
         if (pendingUserMsgId) {
           updateChat(chatId, (prev) => prev.filter((m) => m.id !== pendingUserMsgId));
           if (restoreDraftText) setInput(restoreDraftText);
+          if (currentAttachments.length > 0) setAttachments(currentAttachments);
           onNotify('Message canceled');
         } else {
           onNotify('Stopped reply');
