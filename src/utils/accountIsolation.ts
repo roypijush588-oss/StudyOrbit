@@ -142,6 +142,8 @@ export function mergeChatSessions<M extends StoredMessage>(
     if (!prev || s.updatedAt >= prev.updatedAt) {
       byId.set(s.id, {
         ...s,
+        // The cloud copy has no chat notes, so keep the ones from this device.
+        ...(!s.summary && prev?.summary ? { summary: prev.summary } : {}),
         messages: s.messages.slice(-maxMessages),
       });
     }

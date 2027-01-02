@@ -116,3 +116,35 @@ test('tidies a proposed day: time order, missing ends, overlaps', async () => {
   );
   assert.equal(out.routineProposal.days[0].slots[1].meta, 'Study · 240 min');
 });
+
+test('sends earlier messages as real conversation turns, newest message last', async () => {
+  replyText = 'ok';
+  await chat({
+    chatSummary: 'Syllabus file: optics and electricity are pending',
+    messages: [
+      { role: 'user', text: 'I am weak in optics' },
+      { role: 'assistant', text: 'Let us fix optics' },
+      { role: 'user', text: 'explain that again' },
+      { role: 'user', text: 'more simply' },
+    ],
+  });
+  const body = JSON.parse(sent);
+  assert.deepEqual(body.input.map((s: any) => s.type), ['user_input', 'model_output', 'user_input']);
+  assert.equal(body.input[0].content[0].text, 'I am weak in optics');
+  assert.deepEqual(body.input[2].content.map((c: any) => c.text), ['explain that again', 'more simply']);
+  assert.match(body.system_instruction, /optics and electricity are pending/);
+});
+
+test('returns running chat notes and keeps non-string memory values', async () => {
+  replyText = 'Ok.\n```memory-json\n{"topic":"Optics","chat_notes":"Explained lens formula","set":{"class_level":10,"subjects":["Math","Physics"]},"remove":[]}\n```';
+  const out = await chat({});
+  assert.equal(out.chatSummary, 'Explained lens formula');
+  assert.deepEqual(out.memoryUpdate.set, { class_level: '10', subjects: 'Math, Physics' });
+});
+
+test('reads a memory block the model mislabelled as json', async () => {
+  replyText = 'Ok.\n```json\n{"topic":"Sleep","set":{"wake_time":"4:00 AM"},"remove":[]}\n```';
+  const out = await chat({});
+  assert.equal(out.reply, 'Ok.');
+  assert.deepEqual(out.memoryUpdate.set, { wake_time: '4:00 AM' });
+});

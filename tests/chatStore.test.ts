@@ -38,10 +38,10 @@ test('merges preference updates and clears everything on reset', () => {
   assert.equal(sessionTitle([]), 'New chat');
 });
 
-test('keeps the newest 30 facts when memory fills up', () => {
-  const old = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, 'v']));
+test('keeps the newest 60 facts when memory fills up', () => {
+  const old = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, 'v']));
   const next = applyMemoryUpdate(old, { set: { weak_subject: 'Physics' } });
-  assert.equal(Object.keys(next).length, 30);
+  assert.equal(Object.keys(next).length, 60);
   assert.equal(next.weak_subject, 'Physics');
   assert.equal(next.k0, undefined);
 });

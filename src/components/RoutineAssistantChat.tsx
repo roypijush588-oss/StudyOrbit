@@ -219,8 +219,11 @@ const renderFormattedText = (text: string): React.ReactNode => {
 const planNote = (m: ChatMessage): string | undefined => {
   const days = m.routineProposal?.days || m.examPlanProposal?.days || [];
   if (days.length === 0) return undefined;
-  const slots = days[0].slots.map((s) => `${s.start} ${s.title}`).join('; ');
-  return `${days.map((d) => d.label).join(', ')}. ${days[0].label}: ${slots}`.slice(0, 2000);
+  // Every day, so "change Friday's plan" has something to refer to.
+  const perDay = Math.floor(1900 / days.length);
+  return days
+    .map((d) => `${d.label}: ${d.slots.map((s) => `${s.start} ${s.title}`).join('; ')}`.slice(0, perDay))
+    .join('\n');
 };
 
 export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
@@ -253,7 +256,7 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       const current = prev.find((s) => s.id === id);
       if (!current && !create) return prev;
       const next = change(current?.messages || []);
-      const session = { id, title: sessionTitle(next), topic: current?.topic, updatedAt: Date.now(), messages: next };
+      const session = { id, title: sessionTitle(next), topic: current?.topic, summary: current?.summary, updatedAt: Date.now(), messages: next };
       return [session, ...prev.filter((s) => s.id !== id)];
     });
   };
@@ -622,12 +625,13 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
             customDayKeys,
             memory,
             topic: sessions.find((s) => s.id === chatId)?.topic,
+            chatSummary: sessions.find((s) => s.id === chatId)?.summary,
             recentTopics: sessions
               .filter((s) => s.id !== chatId && s.topic)
               .slice(0, 5)
               .map((s) => s.topic),
             examContext,
-            messages: nextHistory.slice(-24).map((m) => ({
+            messages: nextHistory.slice(-40).map((m) => ({
               role: m.role,
               text: m.text,
               attachmentNames: m.attachmentNames,
@@ -695,9 +699,14 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
       }
       updateChat(chatId, (prev) => [...prev, assistantMessage]);
       const nextTopic = typeof payload.topic === 'string' ? payload.topic.trim() : '';
-      if (nextTopic) {
+      const summary = typeof payload.chatSummary === 'string' ? payload.chatSummary.trim() : '';
+      if (nextTopic || summary) {
         setSessions((prev) =>
-          prev.map((s) => (s.id === chatId ? { ...s, topic: nextTopic } : s))
+          prev.map((s) =>
+            s.id === chatId
+              ? { ...s, ...(nextTopic ? { topic: nextTopic } : {}), ...(summary ? { summary } : {}) }
+              : s
+          )
         );
       }
     } catch (err) {

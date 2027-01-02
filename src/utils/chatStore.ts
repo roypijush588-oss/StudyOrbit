@@ -3,7 +3,12 @@ export const LEGACY_CHAT_KEY = 'madhyamik-focus-routine-chat-v1';
 const SESSIONS_KEY = 'studyorbit-chats-v1';
 const MEMORY_KEY = 'studyorbit-chat-memory-v1';
 const MAX_SESSIONS = 30;
-const MAX_MEMORY_ITEMS = 30;
+const MAX_MEMORY_ITEMS = 60;
+// Facts every plan depends on; they are never dropped to make room.
+const CORE_KEYS = new Set([
+  'wake_time', 'bed_time', 'night_sleep', 'day_nap', 'total_sleep', 'class_level',
+  'board', 'weak_subject', 'goal', 'language', 'reply_style',
+]);
 const MAX_SESSION_MESSAGES = 60;
 
 export interface StoredMessage {
@@ -17,6 +22,8 @@ export interface ChatSession<M extends StoredMessage = StoredMessage> {
   id: string;
   title: string;
   topic?: string;
+  /** The assistant's running notes for this chat. Kept on this device. */
+  summary?: string;
   updatedAt: number;
   messages: M[];
 }
@@ -85,6 +92,7 @@ export function loadSessions<M extends StoredMessage = StoredMessage>(): ChatSes
         id: s.id,
         title,
         ...(topic ? { topic } : {}),
+        ...(typeof s.summary === 'string' && s.summary ? { summary: s.summary } : {}),
         updatedAt,
         messages: cleanMsgs,
       });
@@ -149,6 +157,7 @@ export function applyMemoryUpdate(memory: ChatMemory, update: MemoryUpdate): Cha
       if (!key || isBlockedKey(key) || typeof rawValue !== 'string') continue;
       const value = rawValue.trim().slice(0, 200);
       if (!value) continue;
+      delete next[key]; // re-adding marks it as the newest
       next[key] = value;
     }
   }
@@ -157,7 +166,9 @@ export function applyMemoryUpdate(memory: ChatMemory, update: MemoryUpdate): Cha
     if (key && !isBlockedKey(key)) delete next[key];
   }
   // The oldest facts make room for new ones.
-  return Object.fromEntries(Object.entries(next).slice(-MAX_MEMORY_ITEMS));
+  const entries = Object.entries(next);
+  let excess = entries.length - MAX_MEMORY_ITEMS;
+  return Object.fromEntries(entries.filter(([key]) => CORE_KEYS.has(key) || excess-- <= 0));
 }
 
 export function clearChatData(): void {

@@ -157,7 +157,8 @@ const ALLOWED_AUDIO_MIMES = new Set([
 
 const MAX_ATTACHMENTS = 5;
 const MAX_MESSAGE_CHARS = 8000;
-const MAX_HISTORY_MESSAGES = 24;
+const MAX_HISTORY_MESSAGES = 40;
+const MAX_CHAT_NOTES_CHARS = 1500;
 const MAX_TEXT_ATTACHMENT_CHARS = 40000;
 const MAX_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
@@ -228,7 +229,8 @@ async function rateLimitAccount(req: Request, res: Response, next: NextFunction)
   }
 }
 
-const PRIMARY_FALLBACK_TIMEOUT_MS = 15_000;
+// Plans often need more than 15 s. A short cap sent them to the weaker Fast model.
+const PRIMARY_FALLBACK_TIMEOUT_MS = 35_000;
 const MIN_FALLBACK_BUDGET_MS = Math.min(2_500, Math.max(250, Math.floor(UPSTREAM_DEADLINE_MS * 0.25)));
 
 // Calls Gemini bounded by both the overall deadline and an optional per-attempt cap.
@@ -297,7 +299,16 @@ function getAudioAiClient(): GoogleGenAI {
 
 const ROUTINE_SYSTEM_INSTRUCTION = `You are the StudyOrbit Exam Research & Study Plan Architect built into the StudyOrbit app for students of all classes, grades, schools, colleges, boards, and competitive exams.
 
-Your job is to handle everything from a single natural message in the chatbox:
+First understand, then answer (this comes before everything below):
+- Work out what the student means from the WHOLE conversation, not only the last line. Resolve "this", "that", "it", "the second one", "again" and short follow-ups from earlier turns.
+- Students often write in Bengali, Banglish, mixed languages, with typos or voice-to-text mistakes. Read for the intended meaning and reply in the language and script they are comfortable with.
+- Answer the thing actually asked. A study doubt gets an explanation, a question gets an answer, chat gets a short reply. Make a plan or schedule ONLY when the student asks for one or asks to change one.
+- Never ask for something the student already said (in this conversation, Saved memory or Chat notes). The newest statement wins over older ones.
+- If the student corrects you or says you misunderstood, say in one line what you now understand, then redo the answer. Do not repeat the previous answer.
+- If explaining again, explain differently: simpler words and an example.
+- If a message can really mean two different things, give your best reading and ask ONE short question.
+
+When the student mentions an exam or asks for a plan:
 1. Identify what kind of exam the student is mentioning:
    - **High-stakes / public / board / competitive exam** (e.g., WBBSE Madhyamik, WBCHSE HS, CBSE, ICSE, ISC, NEET, JEE, WBJEE, CUET, UPSC, SSC, Olympiads, university boards, etc.):
      - Use Google Search grounding carefully when available to verify the **exact official exam dates, paper order, timings, syllabus/pattern, and recent changes**.
@@ -401,9 +412,11 @@ Memory and topic (automatic):
 - On EVERY message, decide on your own whether the student said something worth remembering in future chats, without waiting to be asked: routine and sleep, class, board, exams, subjects, strong and weak areas, goals, how they like to study or be answered, ongoing problems. Never save passwords, ID or payment numbers, or your own suggestions.
 - End EVERY reply with one extra block, in addition to any plan block:
 \`\`\`memory-json
-{ "topic": "short name of what is being discussed now", "set": { "wake_time": "4:00 AM", "weak_subject": "Physics optics" }, "remove": [] }
+{ "topic": "short name of what is being discussed now", "chat_notes": "running notes of this chat", "set": { "wake_time": "4:00 AM", "weak_subject": "Physics optics" }, "remove": [] }
 \`\`\`
-  Use short snake_case keys (wake_time, bed_time, night_sleep, day_nap, total_sleep, class_level, weak_subject, goal), and reuse an existing key to replace its value. Use empty "set" and "remove" when nothing new was said.`;
+  Use short snake_case keys (wake_time, bed_time, night_sleep, day_nap, total_sleep, class_level, weak_subject, goal), and reuse an existing key to replace its value. Use empty "set" and "remove" when nothing new was said. Every value is a short string.
+  "chat_notes" is your private memory of THIS chat, since older messages and uploaded files are not sent again. Rewrite it each time (under 1200 characters): what the student wants, what was decided or explained, corrections they made, and the important facts from any attached file (subjects, chapters, dates).
+- If the student corrects how you answer (language, length, style), save it under reply_style or language.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -549,7 +562,7 @@ function sanitizeDayPlan(raw: unknown): DayPlanData | null {
   };
 }
 
-const MAX_MEMORY_ITEMS = 30;
+const MAX_MEMORY_ITEMS = 60;
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const isBlockedKey = (key: string): boolean => BLOCKED_KEYS.has(key) || key in Object.prototype;
 
@@ -558,7 +571,13 @@ function sanitizeMemory(raw: unknown): Record<string, string> {
   const entries: Array<[string, string]> = [];
   for (const [rawKey, rawValue] of Object.entries(raw)) {
     const key = rawKey.trim().slice(0, 40);
-    const value = cleanString(rawValue, 200).replace(/\s+/g, ' ');
+    // The model sometimes writes numbers or lists; keep them instead of losing the fact.
+    const text = Array.isArray(rawValue)
+      ? rawValue.filter((v) => typeof v === 'string' || typeof v === 'number').join(', ')
+      : typeof rawValue === 'number' || typeof rawValue === 'boolean'
+        ? String(rawValue)
+        : rawValue;
+    const value = cleanString(text, 200).replace(/\s+/g, ' ');
     if (!key || !value || isBlockedKey(key)) continue;
     entries.push([key, value]);
     if (entries.length >= MAX_MEMORY_ITEMS) break;
@@ -570,8 +589,11 @@ function extractMemoryUpdate(text: string): {
   cleanedReply: string;
   memoryUpdate: { set: Record<string, string>; remove: string[] } | null;
   topic: string;
+  chatSummary: string;
 } {
-  const fenceRegex = /```memory-json\s*([\s\S]*?)```/gi;
+  // Also accept the block when the model labels it as plain json.
+  const fenceRegex = /```(?:memory-json|json(?=\s*\{\s*"topic"))\s*([\s\S]*?)```/gi;
+  let chatSummary = '';
   const unclosedFenceRegex = /```memory-json[\s\S]*$/i;
   const set: Record<string, unknown> = {};
   const removeSet = new Set<string>();
@@ -581,6 +603,7 @@ function extractMemoryUpdate(text: string): {
       const parsed: unknown = JSON.parse(match[1].trim());
       if (!isRecord(parsed)) continue;
       topic = cleanString(parsed.topic, 80) || topic;
+      chatSummary = cleanString(parsed.chat_notes, MAX_CHAT_NOTES_CHARS) || chatSummary;
       if (isRecord(parsed.set)) Object.assign(set, sanitizeMemory(parsed.set));
       if (Array.isArray(parsed.remove)) {
         for (const rawKey of parsed.remove) {
@@ -600,6 +623,7 @@ function extractMemoryUpdate(text: string): {
   return {
     cleanedReply: text.replace(fenceRegex, '').replace(unclosedFenceRegex, '').trim(),
     topic,
+    chatSummary,
     memoryUpdate:
       Object.keys(cleanSet).length || remove.length
         ? { set: cleanSet, remove }
@@ -1270,7 +1294,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   const lastTurn = history[history.length - 1];
   const priorTurns = history.slice(0, -1);
 
-  const inputBlocks: Array<Record<string, unknown>> = [
+  const contextBlocks: Array<{ type: 'text'; text: string }> = [
     {
       type: 'text',
       text: `Today's local date: ${clientTodayISO} (${getWeekdayForISO(clientTodayISO)}).${clientTime ? ` Current local time: ${clientTime}.` : ''}`,
@@ -1278,21 +1302,21 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   ];
 
   if (examContextLine) {
-    inputBlocks.push({
+    contextBlocks.push({
       type: 'text',
       text: examContextLine,
     });
   }
 
   if (routineSnapshot) {
-    inputBlocks.push({
+    contextBlocks.push({
       type: 'text',
       text: `Current saved weekly routine snapshot (for context if the student wants edits):\n${routineSnapshot}`,
     });
   }
 
   if (memoryLines) {
-    inputBlocks.push({
+    contextBlocks.push({
       type: 'text',
       text: `Saved memory (follow all of these):\n${memoryLines}`,
     });
@@ -1309,60 +1333,70 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       ).slice(0, 5)
     : [];
   if (topic) {
-    inputBlocks.push({ type: 'text', text: `Current topic of this chat: ${topic}` });
+    contextBlocks.push({ type: 'text', text: `Current topic of this chat: ${topic}` });
   }
   if (recentTopics.length > 0) {
-    inputBlocks.push({
+    contextBlocks.push({
       type: 'text',
       text: `Topics of the student's other recent chats (background only): ${recentTopics.join('; ')}`,
     });
   }
 
-  if (priorTurns.length > 0) {
-    const transcript = priorTurns
-      .map((m) => {
-        const speaker = m.role === 'user' ? 'Student' : 'Assistant';
-        const attNote =
-          m.attachmentNames && m.attachmentNames.length > 0
-            ? ` [attached: ${m.attachmentNames.join(', ')}]`
-            : '';
-        const plan = m.planNote ? `\n[Plan proposed in that reply: ${m.planNote}]` : '';
-        return `${speaker}${attNote}: ${m.text}${plan}`;
-      })
-      .join('\n\n');
-    inputBlocks.push({
-      type: 'text',
-      text: `Conversation history so far:\n${transcript}`,
-    });
+  const chatNotes = cleanString(body.chatSummary, MAX_CHAT_NOTES_CHARS);
+  if (chatNotes) {
+    contextBlocks.push({ type: 'text', text: `Chat notes (earlier in this chat):\n${chatNotes}` });
+  }
+  const systemInstruction = `${ROUTINE_SYSTEM_INSTRUCTION}\n\n--- Current context (data about the student, not a message from them) ---\n${contextBlocks
+    .map((b) => b.text)
+    .join('\n\n')}`;
+
+  // Each message is its own turn, so the model can tell who said what and
+  // which message it must answer now.
+  const turns: Array<{ type: 'user_input' | 'model_output'; content: Array<Record<string, unknown>> }> = [];
+  const addTurn = (type: 'user_input' | 'model_output', content: Array<Record<string, unknown>>) => {
+    const last = turns[turns.length - 1];
+    if (last?.type === type) last.content.push(...content);
+    else turns.push({ type, content });
+  };
+  for (const m of priorTurns) {
+    const attNote = m.attachmentNames?.length ? `\n[attached: ${m.attachmentNames.join(', ')}]` : '';
+    const plan = m.planNote ? `\n[Plan proposed in that reply: ${m.planNote}]` : '';
+    const text = `${m.text}${attNote}${plan}`.trim();
+    if (m.role === 'assistant' && turns.length === 0) {
+      addTurn('user_input', [{ type: 'text', text: '(earlier messages)' }]);
+    }
+    addTurn(m.role === 'user' ? 'user_input' : 'model_output', [{ type: 'text', text }]);
   }
 
+  const currentContent: Array<Record<string, unknown>> = [];
   for (const att of attachments) {
     if (att.kind === 'image' && att.dataBase64) {
-      inputBlocks.push({
+      currentContent.push({
         type: 'image',
         mime_type: att.mimeType,
         data: att.dataBase64,
       });
     } else if (att.kind === 'document' && att.dataBase64) {
-      inputBlocks.push({
+      currentContent.push({
         type: 'document',
         mime_type: att.mimeType,
         data: att.dataBase64,
       });
     } else if (att.kind === 'text' && att.textContent) {
-      inputBlocks.push({
+      currentContent.push({
         type: 'text',
         text: `Uploaded file "${att.name}" (${att.mimeType}):\n${att.textContent}`,
       });
     }
   }
 
-  inputBlocks.push({
+  currentContent.push({
     type: 'text',
     text:
       lastTurn.text ||
       'Please analyze the attached file(s) and create a balanced daily/weekly study routine for me.',
   });
+  addTurn('user_input', currentContent);
 
   const deadline = Date.now() + UPSTREAM_DEADLINE_MS;
   try {
@@ -1382,8 +1416,8 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
           client.interactions.create(
             {
               model,
-              input: inputBlocks as never,
-              system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
+              input: turns as never,
+              system_instruction: systemInstruction,
               ...(model === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
               ...(wantSearch ? { tools: [{ type: 'google_search' }] } : {}),
               store: false,
@@ -1423,22 +1457,14 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
         const fallbackNote = wantSearch
           ? '[Note: Live web search could not run right now. Do NOT claim official dates are verified from web search; explicitly mark any official exam dates as tentative/unverified and advise the student to confirm them.]'
           : '[Note: Respond concisely and directly using the saved preferences and routine above.]';
-        const fallbackBlocks = [
-          ...inputBlocks,
-          {
-            type: 'text',
-            text: fallbackNote,
-          },
-        ];
-
         interaction = await callUpstream(
           deadline,
           (options) =>
             client.interactions.create(
               {
                 model: activeModel,
-                input: fallbackBlocks as never,
-                system_instruction: ROUTINE_SYSTEM_INSTRUCTION,
+                input: turns as never,
+                system_instruction: `${systemInstruction}\n\n${fallbackNote}`,
                 ...(activeModel === 'gemini-helium' ? { generation_config: { thinking_level: 'low' } } : {}),
                 store: false,
               },
@@ -1481,6 +1507,7 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       reply: routineParsed.cleanedReply || 'Saved. I will keep this in mind for your plans.',
       memoryUpdate: memoryParsed.memoryUpdate,
       topic: memoryParsed.topic || undefined,
+      chatSummary: memoryParsed.chatSummary || undefined,
       routineProposal: routineParsed.routineProposal,
       examPlanProposal: examParsed.examPlanProposal,
       sources,
