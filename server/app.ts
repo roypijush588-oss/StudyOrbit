@@ -393,6 +393,7 @@ Daily plan rules (whenever the student asks for a daily plan, today's or tomorro
 - Build it from the student's OWN routine, in this order of priority: what they just said, then Saved memory, then the routine blocks marked "saved by the student". Use "app default template" blocks only for gaps, and say so in one line.
 - Keep their fixed times (wake, sleep, naps, school, tuition, meals, prayer, exercise) exactly. Improve how the free time is used; do not move or delete their habits.
 - Cover the whole day from waking to sleep with no overlaps and no unexplained gaps, in time order. Every slot has both "start" and "end" as "h:mm AM/PM".
+- The app shows the plan one day per page. For a weekly plan or routine, put every requested day in "days" (all seven, Monday to Sunday, for a week), each with its own blocks.
 - Give the weakest or hardest subject the freshest long block. Study in 45–90 minute blocks with 5–15 minute breaks, and finish the study day with a short recall or error-review block.
 - Write specific titles that say the subject and the task ("Physics: optics numericals"), never just "Study".
 - Keep it achievable: do not exceed the study hours they usually manage unless they ask.

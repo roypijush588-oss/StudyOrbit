@@ -30,6 +30,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
 import { apiUrl } from '../utils/api';
+import { PlanDaySwiper } from './PlanDaySwiper';
 import {
   applyMemoryUpdate,
   newSessionId,
@@ -753,6 +754,12 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
     );
   };
 
+  // Puts the day's name in the composer so the student only types the change.
+  const changeDay = (day: DayPlanData) => {
+    setInput(`Change the ${day.date || day.label} plan: `);
+    textareaRef.current?.focus();
+  };
+
   const handleNewChat = () => {
     setActiveId(newSessionId());
     setAttachments([]);
@@ -1202,23 +1209,17 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                               ))}
                             </div>
                           )}
-                          {ep.days.length > 0 && (
-                            <div className="exam-plan-expanded-group">
-                              <div className="exam-plan-expanded-label">
-                                Sample daily schedule ({ep.days[0].label})
-                              </div>
-                              {ep.days[0].slots.map((slot, idx) => (
-                                <div key={`${slot.id}-${idx}`} className="routine-proposal-slot">
-                                  <span className="routine-proposal-slot-time">
-                                    {slot.start}
-                                    {slot.end ? ` – ${slot.end}` : ''}
-                                  </span>
-                                  <span className="routine-proposal-slot-title">{slot.title}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
                         </div>
+                      )}
+
+
+                      {ep.days.length > 0 && (
+                        <PlanDaySwiper
+                          days={ep.days}
+                          todayISO={todayISO}
+                          onChangeDay={changeDay}
+                          onNotify={onNotify}
+                        />
                       )}
 
                       <div className="routine-proposal-actions">
@@ -1246,7 +1247,6 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
 
                 {msg.routineProposal && msg.routineProposal.days.length > 0 && (() => {
                   const proposal = msg.routineProposal;
-                  const isExpanded = Boolean(expandedProposals[msg.id]);
                   const appliedSet = new Set(msg.appliedDays || []);
                   const allApplied = proposal.days.every((d) =>
                     isRoutineProposalApplied(msg.appliedDays, d)
@@ -1266,101 +1266,40 @@ export const RoutineAssistantChat: React.FC<RoutineAssistantChatProps> = ({
                           <div className="routine-proposal-title">Suggested Routine</div>
                           <div className="routine-proposal-summary">{proposal.summary}</div>
                         </div>
-                        <button
-                          type="button"
-                          className="routine-proposal-toggle"
-                          onClick={() =>
-                            setExpandedProposals((prev) => ({
-                              ...prev,
-                              [msg.id]: !prev[msg.id],
-                            }))
-                          }
-                        >
-                          {isExpanded ? 'Hide schedule' : 'Preview blocks'}
-                        </button>
                       </div>
 
-                      <div className="routine-proposal-days">
-                        {proposal.days.map((day) => {
-                          const proposalKey = getRoutineProposalKey(day);
-                          const isOneOff = isValidExceptionDate(day.date);
-                          const isApplied = appliedSet.has(proposalKey);
-                          const currentDay =
-                            isOneOff && day.date && scheduleExceptions?.[day.date]
+                      <PlanDaySwiper
+                        days={proposal.days}
+                        todayISO={todayISO}
+                        onChangeDay={changeDay}
+                        onNotify={onNotify}
+                        currentNote={(day) => {
+                          const current =
+                            day.date && scheduleExceptions?.[day.date]
                               ? scheduleExceptions[day.date]
                               : currentWeeklySystem[day.key];
-                          const curSlots = currentDay?.slots.length ?? 0;
-                          const curTarget = currentDay?.selfStudyTarget || '—';
+                          return `Saved: ${current?.slots.length ?? 0} blocks · ${current?.selfStudyTarget || '—'} → new: ${day.slots.length} blocks`;
+                        }}
+                        renderAction={(day) => {
+                          if (proposal.days.length === 1) return null;
+                          const isApplied = appliedSet.has(getRoutineProposalKey(day));
                           return (
-                            <div key={proposalKey} className="routine-proposal-day-block">
-                              <div className="routine-proposal-day-top">
-                                <div>
-                                  <span className="routine-proposal-day-name">
-                                    {isOneOff && day.date
-                                      ? `${day.shortLabel}, ${formatProposalDate(day.date)} (One-off only)`
-                                      : day.label}
-                                  </span>
-                                  <span className="routine-proposal-day-meta">
-                                    {day.slots.length} blocks · {day.selfStudyTarget} self-study
-                                  </span>
-                                </div>
-                                {proposal.days.length > 1 && (
-                                  <button
-                                    type="button"
-                                    className={`small-btn routine-proposal-day-apply ${isApplied ? 'applied' : ''}`}
-                                    onClick={() => handleApplyProposal(msg.id, [day])}
-                                  >
-                                    {isApplied ? (
-                                      <>
-                                        <Check size={11} /> Applied
-                                      </>
-                                    ) : isOneOff && day.date ? (
-                                      `Apply ${formatProposalDate(day.date)}`
-                                    ) : (
-                                      `Apply ${day.shortLabel}`
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-
-                              <div className="diff-grid compact">
-                                <div className="diff-col current">
-                                  <div className="diff-col-label">Current</div>
-                                  <div className="diff-item">
-                                    <span className="diff-val">
-                                      {curSlots} blocks · {curTarget}
-                                    </span>
-                                  </div>
-                                </div>
-                                <div className="diff-col proposed">
-                                  <div className="diff-col-label">Proposed</div>
-                                  <div className="diff-item">
-                                    <span className="diff-val diff-changed">
-                                      {day.slots.length} blocks · {day.selfStudyTarget}
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {isExpanded && (
-                                <div className="routine-proposal-slots">
-                                  {day.slots.map((slot, idx) => (
-                                    <div key={`${slot.id}-${idx}`} className="routine-proposal-slot">
-                                      <span className="routine-proposal-slot-time">
-                                        {slot.start}
-                                        {slot.end ? ` – ${slot.end}` : ''}
-                                      </span>
-                                      <span className="routine-proposal-slot-title">
-                                        {slot.title}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
+                            <button
+                              type="button"
+                              className={`small-btn ${isApplied ? 'applied' : ''}`}
+                              onClick={() => handleApplyProposal(msg.id, [day])}
+                            >
+                              {isApplied ? (
+                                <>
+                                  <Check size={14} /> Applied
+                                </>
+                              ) : (
+                                `Apply ${day.shortLabel}`
                               )}
-                            </div>
+                            </button>
                           );
-                        })}
-                      </div>
+                        }}
+                      />
 
                       <div className="routine-proposal-actions">
                         <button

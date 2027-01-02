@@ -414,3 +414,26 @@ label.row { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Plan proposals: one day per page, swipe or tap to move */
+.plan-swiper { margin-top: 12px; border-top: 1px solid var(--rule); }
+.plan-swiper-nav { display: flex; align-items: center; gap: 2px; padding-top: 8px; }
+.plan-swiper-arrow { display: grid; place-items: center; width: 32px; min-height: 44px; flex-shrink: 0; }
+.plan-swiper-tabs { flex: 1; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.plan-swiper-tab { flex: 1 0 40px; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; color: var(--muted); border-bottom: 2px solid transparent; }
+.plan-swiper-tab.active { color: var(--blue); border-bottom-color: var(--blue); }
+.plan-swiper-today { font-size: 10px; line-height: 1; font-weight: 500; }
+.plan-swiper-track { display: flex; align-items: flex-start; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; }
+.plan-swiper-page { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; scroll-snap-stop: always; padding: 12px 2px 0; }
+.plan-swiper-day { margin-bottom: 2px; }
+.plan-timeline { margin-top: 10px; }
+.plan-slot { --tone: var(--faint); display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 10px; padding: 7px 0; font-size: 13px; }
+.plan-slot.study, .plan-slot.prep { --tone: var(--blue); }
+.plan-slot.recall, .plan-slot.error { --tone: var(--warn); }
+.plan-slot.break, .plan-slot.health { --tone: var(--done); }
+.plan-slot.tuition { --tone: var(--margin); }
+.plan-slot-time { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.plan-slot small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.plan-slot-body { border-left: 3px solid var(--tone); padding-left: 10px; }
+.plan-slot.live { background: var(--blue-wash); border-radius: var(--radius); }
+.plan-swiper-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
