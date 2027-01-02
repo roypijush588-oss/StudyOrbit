@@ -92,6 +92,17 @@ export function resolveScheduleForDate(
   };
 }
 
+export interface ApplyResult {
+  ok: boolean;
+  appliedKeys: string[];
+  appliedRecurringCount: number;
+  appliedExceptionCount: number;
+  addedTaskCount: number;
+  skippedCount: number;
+  secondaryAdded?: boolean;
+  error?: string;
+}
+
 /**
  * Applies incoming routine updates while strictly isolating one-off date exceptions
  * (`day.date` present) from the recurring weekly template (`day.date` omitted).
@@ -106,18 +117,38 @@ export function applyRoutineUpdates(
   scheduleExceptions: Record<string, DayPlanData>;
   appliedRecurring: DayPlanData[];
   appliedExceptions: DayPlanData[];
+  rejectedCount: number;
 } {
   const nextWeekly: Partial<Record<DayKey, DayPlanData>> = { ...(weeklySystem || {}) };
   const nextExceptions: Record<string, DayPlanData> = { ...(scheduleExceptions || {}) };
   const appliedRecurring: DayPlanData[] = [];
   const appliedExceptions: DayPlanData[] = [];
+  let rejectedCount = 0;
 
   for (const rawDay of updates) {
-    if (!rawDay || !Array.isArray(rawDay.slots) || rawDay.slots.length === 0) continue;
+    if (!rawDay || !Array.isArray(rawDay.slots) || rawDay.slots.length === 0) {
+      rejectedCount += 1;
+      continue;
+    }
+    const validSlots = rawDay.slots.filter(
+      (s) =>
+        s &&
+        typeof s.start === 'string' &&
+        s.start.trim().length > 0 &&
+        typeof s.title === 'string' &&
+        s.title.trim().length > 0
+    );
+    if (validSlots.length === 0) {
+      rejectedCount += 1;
+      continue;
+    }
 
     if (rawDay.date !== undefined) {
       // Explicit date field MUST be a valid calendar date; never fall back to mutating the weekly template.
-      if (!isValidExceptionDate(rawDay.date)) continue;
+      if (!isValidExceptionDate(rawDay.date)) {
+        rejectedCount += 1;
+        continue;
+      }
       const date = rawDay.date.trim();
       const key = getDayKeyForCalendarDate(date);
       const meta = DAY_KEY_META[key];
@@ -127,13 +158,18 @@ export function applyRoutineUpdates(
         date,
         shortLabel: meta.shortLabel,
         label: meta.label,
+        slots: validSlots,
       };
       nextExceptions[date] = normalized;
       appliedExceptions.push(normalized);
       continue;
     }
 
-    const cleanRecurring: DayPlanData = { ...rawDay };
+    if (!(rawDay.key in DAY_KEY_META)) {
+      rejectedCount += 1;
+      continue;
+    }
+    const cleanRecurring: DayPlanData = { ...rawDay, slots: validSlots };
     delete cleanRecurring.date;
     nextWeekly[cleanRecurring.key] = cleanRecurring;
     appliedRecurring.push(cleanRecurring);
@@ -144,6 +180,7 @@ export function applyRoutineUpdates(
     scheduleExceptions: nextExceptions,
     appliedRecurring,
     appliedExceptions,
+    rejectedCount,
   };
 }
 

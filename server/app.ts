@@ -3,6 +3,16 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { verifyFirebaseToken } from './auth.js';
+import {
+  extractExplicitPreferences,
+  mergeChatNotes,
+  type ChatMemoryMeta,
+} from '../src/utils/memoryEngine.js';
+import { analyzeExamQuery } from '../src/utils/examContextEngine.js';
+import {
+  detectMemoryConflicts,
+  validateRoutineDay,
+} from '../src/utils/routineValidator.js';
 
 export type DayKey =
   | 'monday'
@@ -319,8 +329,9 @@ When the student mentions an exam or asks for a plan:
      - **ACCURACY RULE (CRITICAL):** Never invent or guess official dates. If Google Search confirms official dates, clearly state what was verified. If official dates are NOT confirmed, are tentative, or Google Search is unavailable, explicitly say so and mark \`confidenceNote\` as tentative so the student knows to double-check official notices.
    - **Local / school / tuition / coaching test** (e.g., unit test, half-yearly, school mock, tuition chapter test, class quiz):
      - These are private schedules not available on the public web. Do NOT search or invent dates for them.
-     - Adapt your strategy to fit the shorter/focused scope (targeted chapter revision, formula/answer drills, mock questions, realistic spacing alongside regular classes and sleep).
-     - If critical info is missing (exam date, subjects/chapters, or current prep level), ask 1–3 brief, friendly clarifying questions BEFORE emitting a final plan block.
+     - If subjects, chapters/syllabus, or exam date are missing, confirm any resolved date first and ask 1–3 concise clarifying questions BEFORE emitting any \`exam-plan-json\`. Never invent a fake syllabus or fake official dates.
+     - Once subjects and chapters are known, build a realistic day-by-day preparation plan prioritizing weak/unfinished chapters, active recall, timed practice questions, mistake analysis, final revision, and protected sleep/breaks.
+     - For local tests, put preparation days inside \`days\` with EXPLICIT \`"date": "YYYY-MM-DD"\` so applying the plan creates date-specific prep schedules WITHOUT overwriting the recurring weekly routine.
 
 2. Whenever you have enough information to build a **complete exam & study plan** (whenever a user tells you about an upcoming exam with enough detail, or for a public exam whose timeline is known/verified), write a clear, concise summary of your research findings and strategy, AND include exactly ONE fenced JSON block tagged \`exam-plan-json\` at the end of your reply (right before \`memory-json\`) matching this exact schema:
 
@@ -1448,9 +1459,49 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   }
 
   const routineSnapshot = summarizeCurrentRoutine(body.currentRoutine, body.customDayKeys);
-  const memoryLines = Object.entries(sanitizeMemory(body.memory))
-    .map(([key, value]) => `- ${key}: ${value}`)
+  const incomingMemory = sanitizeMemory(body.memory);
+  const incomingMemoryMeta: ChatMemoryMeta = {};
+  if (isRecord(body.memoryMeta)) {
+    for (const [rawKey, rawMeta] of Object.entries(body.memoryMeta)) {
+      const k = normalizeMemoryKey(rawKey);
+      if (!k || !isRecord(rawMeta)) continue;
+      const src =
+        rawMeta.source === 'user_explicit' || rawMeta.source === 'manual' || rawMeta.source === 'ai_inferred'
+          ? rawMeta.source
+          : 'manual';
+      const updatedAt =
+        typeof rawMeta.updatedAt === 'number' && Number.isFinite(rawMeta.updatedAt)
+          ? rawMeta.updatedAt
+          : Date.now();
+      incomingMemoryMeta[k] = { source: src, updatedAt };
+    }
+  }
+
+  // Deterministically extract explicit student preferences from user messages in this chat
+  // so newer explicit statements always override older conflicts even if the model omits memory-json.
+  const userTurns = history.filter((m) => m.role === 'user');
+  const extractedFromHistory: Record<string, string> = {};
+  for (const ut of userTurns.slice(-8)) {
+    Object.assign(extractedFromHistory, extractExplicitPreferences(ut.text));
+  }
+  const latestTurnPrefs = extractExplicitPreferences(history[history.length - 1].text);
+  const effectiveMemory: Record<string, string> = {
+    ...incomingMemory,
+    ...extractedFromHistory,
+  };
+  for (const k of Object.keys(extractedFromHistory)) {
+    incomingMemoryMeta[k] = { source: 'user_explicit', updatedAt: Date.now() };
+  }
+
+  const memoryLines = Object.entries(effectiveMemory)
+    .map(([key, value]) => {
+      const src = incomingMemoryMeta[key]?.source;
+      const tag = src === 'user_explicit' || src === 'manual' ? ' [confirmed]' : src === 'ai_inferred' ? ' [inferred]' : '';
+      return `- ${key}: ${value}${tag}`;
+    })
     .join('\n');
+  const memoryConflicts = detectMemoryConflicts(effectiveMemory);
+
   const examContext = isRecord(body.examContext) ? body.examContext : null;
   const savedPapersLine =
     examContext && Array.isArray(examContext.papers)
@@ -1469,6 +1520,27 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     : 'No exam dates or routine saved yet in the app (first-time user).';
   const lastTurn = history[history.length - 1];
   const priorTurns = history.slice(0, -1);
+
+  const secondaryExamsCtx =
+    examContext && Array.isArray(examContext.secondaryExams)
+      ? examContext.secondaryExams
+          .filter(isRecord)
+          .map((item) => ({
+            title: cleanString(item.title, 80),
+            date: cleanString(item.date, 16),
+            subject: cleanString(item.subject, 50),
+            syllabus: cleanString(item.syllabus, 120) || undefined,
+          }))
+          .filter((item) => Boolean(item.title) && isValidISODate(item.date))
+      : [];
+
+  const examAnalysis = analyzeExamQuery({
+    userText: lastTurn.text,
+    recentUserTexts: userTurns.slice(0, -1).map((m) => m.text),
+    todayISO: clientTodayISO,
+    memory: effectiveMemory,
+    secondaryExams: secondaryExamsCtx,
+  });
 
   const contextBlocks: Array<{ type: 'text'; text: string }> = [
     {
@@ -1582,7 +1654,30 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
   if (memoryLines) {
     contextBlocks.push({
       type: 'text',
-      text: `Saved memory (MUST follow all of these; never ask again for anything listed here):\n${memoryLines}`,
+      text: `Saved memory (MUST follow all confirmed preferences; never ask again for anything listed here; never let assumptions overwrite [confirmed] entries):\n${memoryLines}`,
+    });
+  }
+
+  if (memoryConflicts.length > 0) {
+    contextBlocks.push({
+      type: 'text',
+      text: `Conflicting commitments detected in saved memory (explain the conflict clearly and ask the student which one to adjust):\n${memoryConflicts.map((c) => `- ${c}`).join('\n')}`,
+    });
+  }
+
+  if (examAnalysis.resolvedDates.length > 0) {
+    contextBlocks.push({
+      type: 'text',
+      text: `Exact calendar date math from local date ${clientTodayISO}:\n${examAnalysis.resolvedDates
+        .map((d) => `- "${d.label}" = ${d.weekday}, ${d.dateISO} (${d.daysLeft} day${d.daysLeft === 1 ? '' : 's'} remaining)`)
+        .join('\n')}`,
+    });
+  }
+
+  if (examAnalysis.needsClarification && examAnalysis.clarificationHint) {
+    contextBlocks.push({
+      type: 'text',
+      text: `Exam planning clarification check:\n${examAnalysis.clarificationHint}`,
     });
   }
 
@@ -1761,6 +1856,13 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       }
     }
 
+    const didFallback = activeModel !== model;
+    const fallbackReason = didFallback
+      ? wantSearch
+        ? 'Balanced mode with web search was unavailable or too slow, so Fast mode answered without web search.'
+        : 'Balanced mode timed out or was busy, so Fast mode answered instead.'
+      : undefined;
+
     const rawText = (interaction.output_text ?? '').trim();
     if (!rawText) {
       res.status(502).json({
@@ -1770,10 +1872,54 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
     }
 
     const memoryParsed = extractMemoryUpdate(rawText);
+    // Filter out AI-inferred attempts to silently overwrite/remove confirmed user preferences.
+    let filteredMemoryUpdate = memoryParsed.memoryUpdate;
+    if (filteredMemoryUpdate) {
+      const safeSet: Record<string, string> = {};
+      for (const [k, v] of Object.entries(filteredMemoryUpdate.set)) {
+        const metaSrc = incomingMemoryMeta[k]?.source;
+        const explicitlyMentionedNow = k in latestTurnPrefs;
+        if ((metaSrc === 'user_explicit' || metaSrc === 'manual') && !explicitlyMentionedNow) {
+          continue;
+        }
+        safeSet[k] = v;
+      }
+      const safeRemove = filteredMemoryUpdate.remove.filter((k) => {
+        const metaSrc = incomingMemoryMeta[k]?.source;
+        return metaSrc !== 'user_explicit' && metaSrc !== 'manual';
+      });
+      filteredMemoryUpdate =
+        Object.keys(safeSet).length > 0 || safeRemove.length > 0
+          ? { set: safeSet, remove: safeRemove }
+          : null;
+    }
+
+    const confirmedMemoryUpdate =
+      Object.keys(latestTurnPrefs).length > 0
+        ? { set: latestTurnPrefs, remove: [] as string[] }
+        : null;
+
     const examParsed = extractExamPlanProposal(memoryParsed.cleanedReply);
     const routineParsed = examParsed.examPlanProposal
       ? { cleanedReply: examParsed.cleanedReply, routineProposal: null, parseFailed: false }
       : extractRoutineProposal(examParsed.cleanedReply);
+
+    // Deterministic post-AI routine validation against confirmed student memory
+    const proposedDays =
+      examParsed.examPlanProposal?.days || routineParsed.routineProposal?.days || [];
+    const validationErrors: string[] = [];
+    const validationWarnings: string[] = [];
+    for (const d of proposedDays) {
+      const v = validateRoutineDay(d, effectiveMemory);
+      for (const msg of v.errors) {
+        if (!validationErrors.includes(msg)) validationErrors.push(msg);
+      }
+      for (const msg of v.warnings) {
+        if (!validationWarnings.includes(msg)) validationWarnings.push(msg);
+      }
+    }
+    const combinedValidationNotices = [...validationErrors, ...validationWarnings].slice(0, 6);
+
     const sources = usedSearch ? extractCitationSources(interaction) : [];
     const planParseNotice =
       !examParsed.examPlanProposal && !routineParsed.routineProposal && (examParsed.parseFailed || routineParsed.parseFailed)
@@ -1791,19 +1937,26 @@ app.post('/api/ai/routine-chat', async (req: Request, res: Response) => {
       verificationStatus = 'unverified';
     }
 
+    const mergedChatSummary = mergeChatNotes(chatNotes, memoryParsed.chatSummary, MAX_CHAT_NOTES_CHARS);
     const finalNotice = [searchFallbackNotice, planParseNotice].filter(Boolean).join(' ') || undefined;
 
     res.json({
       reply: routineParsed.cleanedReply || (planParseNotice ? planParseNotice : 'Saved. I will keep this in mind for your plans.'),
-      memoryUpdate: memoryParsed.memoryUpdate,
+      memoryUpdate: filteredMemoryUpdate,
+      confirmedMemoryUpdate,
       topic: memoryParsed.topic || undefined,
-      chatSummary: memoryParsed.chatSummary || undefined,
+      chatSummary: mergedChatSummary || undefined,
       routineProposal: routineParsed.routineProposal,
       examPlanProposal: examParsed.examPlanProposal,
       sources,
       verificationStatus,
       verificationNotice: finalNotice,
+      validationErrors: validationErrors.length > 0 ? validationErrors : undefined,
+      validationWarnings: combinedValidationNotices.length > 0 ? combinedValidationNotices : undefined,
+      requestedModel: model,
       modelUsed: activeModel,
+      didFallback,
+      fallbackReason,
       searchUsed: usedSearch,
     });
   } catch (err) {

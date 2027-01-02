@@ -28,6 +28,7 @@ import {
   getRoutineProposalKey,
   isRoutineProposalApplied,
   isValidExceptionDate,
+  type ApplyResult,
 } from '../utils/scheduleExceptions';
 import { Capacitor } from '@capacitor/core';
 import { daysBetweenISO, formatExamLongDate } from '../utils/examPlan';
@@ -35,10 +36,13 @@ import { apiUrl } from '../utils/api';
 import { PlanDaySwiper } from './PlanDaySwiper';
 import { formatDayText, orderPlanDays } from '../utils/planDays';
 import {
-  applyMemoryUpdate,
+  applyMemoryUpdateWithMeta,
+  extractExplicitPreferences,
+  mergeChatNotes,
   newSessionId,
   sessionTitle,
   type ChatMemory,
+  type ChatMemoryMeta,
   type ChatSession,
 } from '../utils/chatStore';
 import { MAX_AUDIO_BYTES, MAX_UPLOAD_BYTES, shrinkImage } from '../utils/upload';
@@ -92,7 +96,11 @@ export interface ChatMessage {
   verificationNotice?: string;
   examPlanApplied?: boolean;
   appliedDays?: string[];
+  requestedModel?: string;
   modelUsed?: string;
+  didFallback?: boolean;
+  fallbackReason?: string;
+  validationWarnings?: string[];
   isError?: boolean;
   createdAt: number;
 }
@@ -118,6 +126,8 @@ interface RoutineAssistantChatProps {
   setActiveId: React.Dispatch<React.SetStateAction<string>>;
   memory: ChatMemory;
   setMemory: React.Dispatch<React.SetStateAction<ChatMemory>>;
+  memoryMeta?: ChatMemoryMeta;
+  setMemoryMeta?: React.Dispatch<React.SetStateAction<ChatMemoryMeta>>;
   examContext?: {
     examName: string;
     examStartDate: string;
@@ -144,8 +154,8 @@ interface RoutineAssistantChatProps {
     topic: string;
     minutes: number;
   }>;
-  onApplyRoutineDays: (days: DayPlanData[]) => void;
-  onApplyExamPlan: (proposal: ExamPlanProposal) => void;
+  onApplyRoutineDays: (days: DayPlanData[]) => ApplyResult;
+  onApplyExamPlan: (proposal: ExamPlanProposal) => ApplyResult;
   onResetRoutine: () => void;
   onNotify: (message: string) => void;
 }
@@ -277,6 +287,8 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
   setActiveId,
   memory,
   setMemory,
+  memoryMeta,
+  setMemoryMeta,
   examContext,
   upcomingTasks,
   recentSessions,
@@ -299,11 +311,14 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
       const current = prev.find((s) => s.id === id);
       if (!current && !create) return prev;
       const next = change(current?.messages || []);
+      const mergedSummary = meta?.summary
+        ? mergeChatNotes(current?.summary, meta.summary)
+        : current?.summary;
       const session = {
         id,
         title: sessionTitle(next),
         topic: meta?.topic || current?.topic,
-        summary: meta?.summary || current?.summary,
+        ...(mergedSummary ? { summary: mergedSummary } : {}),
         updatedAt: Date.now(),
         messages: next,
       };
@@ -773,6 +788,35 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
       setAttachments([]);
     }
 
+    // Deterministically extract and persist explicit student preferences immediately
+    // BEFORE calling the AI so preferences survive even if the network fails or the
+    // model forgets to emit a memory-json block.
+    const latestUserText = isRetry
+      ? nextHistory.filter((m) => m.role === 'user').slice(-1)[0]?.text || ''
+      : trimmed;
+    const explicitPrefs = latestUserText ? extractExplicitPreferences(latestUserText) : {};
+    let effectiveMemory = memory;
+    let effectiveMemoryMeta: ChatMemoryMeta = memoryMeta || {};
+    if (Object.keys(explicitPrefs).length > 0) {
+      const merged = applyMemoryUpdateWithMeta(
+        effectiveMemory,
+        effectiveMemoryMeta,
+        { set: explicitPrefs },
+        'user_explicit'
+      );
+      effectiveMemory = merged.memory;
+      effectiveMemoryMeta = merged.meta;
+      setMemory(merged.memory);
+      setMemoryMeta?.(merged.meta);
+      if (merged.changedKeys.length > 0) {
+        const preview = merged.changedKeys
+          .slice(0, 3)
+          .map((k) => `${k.replace(/_/g, ' ')}: ${merged.memory[k]}`)
+          .join(', ');
+        onNotify(`Saved: ${preview}`);
+      }
+    }
+
     userCancelledSendRef.current = false;
     setSendingId(chatId);
     setStatusError('');
@@ -796,7 +840,8 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
             currentRoutine: currentWeeklySystem,
             scheduleExceptions,
             customDayKeys,
-            memory,
+            memory: effectiveMemory,
+            memoryMeta: effectiveMemoryMeta,
             topic: activeSession?.topic,
             chatSummary: activeSession?.summary,
             recentTopics: sessions
@@ -857,6 +902,17 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
         throw new Error(`Unable to generate a routine response (HTTP ${response.status}).`);
       }
 
+      const validationWarnings = Array.isArray(payload.validationWarnings)
+        ? payload.validationWarnings.filter((w: unknown): w is string => typeof w === 'string' && w.trim().length > 0)
+        : [];
+      const didFallback = Boolean(payload.didFallback);
+      const fallbackReason =
+        typeof payload.fallbackReason === 'string' && payload.fallbackReason.trim()
+          ? payload.fallbackReason.trim()
+          : undefined;
+      const requestedModelUsed =
+        typeof payload.requestedModel === 'string' ? payload.requestedModel : model;
+
       const assistantMessage: ChatMessage = {
         id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant',
@@ -868,32 +924,68 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
           typeof payload.verificationNotice === 'string' ? payload.verificationNotice : undefined,
         examPlanApplied: false,
         sources: Array.isArray(payload.sources) ? payload.sources : [],
+        requestedModel: requestedModelUsed,
         modelUsed: typeof payload.modelUsed === 'string' ? payload.modelUsed : model,
+        didFallback,
+        fallbackReason,
+        validationWarnings: validationWarnings.length > 0 ? validationWarnings : undefined,
         appliedDays: [],
         createdAt: Date.now(),
       };
 
-      if (payload.memoryUpdate && typeof payload.memoryUpdate === 'object' && !Array.isArray(payload.memoryUpdate)) {
-        const setObj =
-          payload.memoryUpdate.set &&
-          typeof payload.memoryUpdate.set === 'object' &&
-          !Array.isArray(payload.memoryUpdate.set)
-            ? (payload.memoryUpdate.set as Record<string, unknown>)
-            : null;
-        const savedLabels = setObj
-          ? Object.entries(setObj)
-              .filter(([, v]) => typeof v === 'string' && v.trim().length > 0)
-              .map(([k]) => k.replace(/_/g, ' '))
-          : [];
-        setMemory((prev) => applyMemoryUpdate(prev, payload.memoryUpdate));
-        if (savedLabels.length > 0) {
-          const preview = savedLabels.slice(0, 3).join(', ');
-          onNotify(
-            savedLabels.length > 3
-              ? `Remembered: ${preview} +${savedLabels.length - 3}`
-              : `Remembered: ${preview}`
-          );
-        }
+      // Merge confirmed user-extracted updates from server first (source: 'user_explicit'),
+      // then AI-inferred updates from memory-json (source: 'ai_inferred' — never overwrites confirmed!).
+      let nextMem = effectiveMemory;
+      let nextMemMeta = effectiveMemoryMeta;
+      const newlyChanged: string[] = [];
+
+      if (
+        payload.confirmedMemoryUpdate &&
+        typeof payload.confirmedMemoryUpdate === 'object' &&
+        !Array.isArray(payload.confirmedMemoryUpdate)
+      ) {
+        const res = applyMemoryUpdateWithMeta(
+          nextMem,
+          nextMemMeta,
+          payload.confirmedMemoryUpdate,
+          'user_explicit'
+        );
+        nextMem = res.memory;
+        nextMemMeta = res.meta;
+        newlyChanged.push(...res.changedKeys);
+      }
+
+      if (
+        payload.memoryUpdate &&
+        typeof payload.memoryUpdate === 'object' &&
+        !Array.isArray(payload.memoryUpdate)
+      ) {
+        const res = applyMemoryUpdateWithMeta(
+          nextMem,
+          nextMemMeta,
+          payload.memoryUpdate,
+          'ai_inferred'
+        );
+        nextMem = res.memory;
+        nextMemMeta = res.meta;
+        newlyChanged.push(...res.changedKeys);
+      }
+
+      if (nextMem !== effectiveMemory || nextMemMeta !== effectiveMemoryMeta) {
+        setMemory(nextMem);
+        setMemoryMeta?.(nextMemMeta);
+      }
+      const uniqueChanged = Array.from(new Set(newlyChanged));
+      if (uniqueChanged.length > 0 && Object.keys(explicitPrefs).length === 0) {
+        const preview = uniqueChanged
+          .slice(0, 3)
+          .map((k) => k.replace(/_/g, ' '))
+          .join(', ');
+        onNotify(
+          uniqueChanged.length > 3
+            ? `Remembered: ${preview} +${uniqueChanged.length - 3}`
+            : `Remembered: ${preview}`
+        );
       }
       const nextTopic = typeof payload.topic === 'string' ? payload.topic.trim() : '';
       const summary = typeof payload.chatSummary === 'string' ? payload.chatSummary.trim() : '';
@@ -943,13 +1035,18 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
   };
 
   const handleApplyProposal = (messageId: string, days: DayPlanData[]) => {
-    onApplyRoutineDays(days);
+    const result = onApplyRoutineDays(days);
+    if (!result.ok || result.appliedKeys.length === 0) {
+      setStatusError(result.error || 'Could not apply this schedule update.');
+      return;
+    }
+    setStatusError('');
     setMessages((prev) =>
       prev.map((m) => {
         if (m.id !== messageId) return m;
         const merged = new Set<string>([
           ...(m.appliedDays || []),
-          ...days.map((d) => getRoutineProposalKey(d)),
+          ...result.appliedKeys,
         ]);
         return { ...m, appliedDays: Array.from(merged) };
       })
@@ -957,9 +1054,21 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
   };
 
   const handleApplyExamPlan = (messageId: string, proposal: ExamPlanProposal) => {
-    onApplyExamPlan(proposal);
+    const result = onApplyExamPlan(proposal);
+    if (!result.ok) {
+      setStatusError(result.error || 'Could not apply this exam plan.');
+      return;
+    }
+    setStatusError('');
     setMessages((prev) =>
-      prev.map((m) => (m.id === messageId ? { ...m, examPlanApplied: true } : m))
+      prev.map((m) => {
+        if (m.id !== messageId) return m;
+        const merged = new Set<string>([
+          ...(m.appliedDays || []),
+          ...result.appliedKeys,
+        ]);
+        return { ...m, examPlanApplied: true, appliedDays: Array.from(merged) };
+      })
     );
   };
 
@@ -1271,10 +1380,51 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
                     </button>
                   )}
 
+                  {msg.didFallback && (
+                    <div className="routine-chat-verify-notice">
+                      <AlertTriangle size={12} />
+                      <span>
+                        {msg.fallbackReason ||
+                          `Fallback used: replied with Fast mode instead of Balanced.`}
+                      </span>
+                      {!sending && (
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => {
+                            const idx = messages.findIndex((item) => item.id === msg.id);
+                            const prevUser =
+                              idx > 0
+                                ? messages
+                                    .slice(0, idx)
+                                    .reverse()
+                                    .find((item) => item.role === 'user')
+                                : undefined;
+                            if (prevUser) {
+                              setModel('gemini-helium');
+                              void sendMessage(prevUser.text, { editMessageId: prevUser.id });
+                            }
+                          }}
+                        >
+                          Retry Balanced
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {msg.verificationNotice && (
                   <div className="routine-chat-verify-notice">
                     <AlertTriangle size={12} />
                     <span>{msg.verificationNotice}</span>
+                  </div>
+                )}
+
+                {msg.validationWarnings && msg.validationWarnings.length > 0 && (
+                  <div className="routine-chat-verify-notice">
+                    <AlertTriangle size={12} />
+                    <span>
+                      Schedule check: {msg.validationWarnings.slice(0, 2).join(' ')}
+                    </span>
                   </div>
                 )}
 
@@ -1459,6 +1609,12 @@ const RoutineAssistantChatInner: React.FC<RoutineAssistantChatProps> = ({
                         )}
                         {ep.milestoneTasks.length > 0 && (
                           <span>{ep.milestoneTasks.length} milestones</span>
+                        )}
+                        {isLocal && ep.days.some((d) => isValidExceptionDate(d.date)) && (
+                          <span>
+                            {ep.days.filter((d) => isValidExceptionDate(d.date)).length} dated prep day
+                            {ep.days.filter((d) => isValidExceptionDate(d.date)).length === 1 ? '' : 's'}
+                          </span>
                         )}
                         {!isLocal && ep.days.length > 0 && (
                           <span>{ep.days.length} routine day{ep.days.length === 1 ? '' : 's'}</span>

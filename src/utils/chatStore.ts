@@ -1,7 +1,23 @@
+import {
+  extractExplicitPreferences,
+  mergeChatNotes,
+  mergeMemoryWithProvenance,
+  type ChatMemoryMeta,
+  type MemorySource,
+} from './memoryEngine';
+
+export {
+  extractExplicitPreferences,
+  mergeChatNotes,
+  type ChatMemoryMeta,
+  type MemorySource,
+};
+
 // Chat history and the student's saved preferences, kept on this device.
 export const LEGACY_CHAT_KEY = 'madhyamik-focus-routine-chat-v1';
 const SESSIONS_KEY = 'studyorbit-chats-v1';
 const MEMORY_KEY = 'studyorbit-chat-memory-v1';
+const MEMORY_META_KEY = 'studyorbit-chat-memory-meta-v1';
 const MAX_SESSIONS = 30;
 const MAX_MEMORY_ITEMS = 60;
 // Facts every plan depends on; they are never dropped to make room.
@@ -220,6 +236,45 @@ export const saveMemory = (memory: ChatMemory): void => {
   write(MEMORY_KEY, memory);
 };
 
+const VALID_SOURCES = new Set<MemorySource>(['user_explicit', 'manual', 'ai_inferred']);
+
+export function loadMemoryMeta(existingMemory?: ChatMemory): ChatMemoryMeta {
+  const raw = read(MEMORY_META_KEY);
+  const out: ChatMemoryMeta = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [rawKey, rawEntry] of Object.entries(raw)) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+      const key = normalizeMemoryKey(rawKey);
+      if (!key) continue;
+      const rec = rawEntry as Record<string, unknown>;
+      const source = VALID_SOURCES.has(rec.source as MemorySource)
+        ? (rec.source as MemorySource)
+        : 'manual';
+      const updatedAt =
+        typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) && rec.updatedAt > 0
+          ? rec.updatedAt
+          : Date.now();
+      out[key] = { source, updatedAt };
+    }
+  }
+  // Safe migration: pre-existing memory entries without metadata are treated as confirmed manual facts
+  // so AI-inferred assumptions can never silently overwrite them.
+  if (existingMemory) {
+    const now = Date.now();
+    for (const key of Object.keys(existingMemory)) {
+      const norm = normalizeMemoryKey(key);
+      if (norm && !out[norm]) {
+        out[norm] = { source: 'manual', updatedAt: now };
+      }
+    }
+  }
+  return out;
+}
+
+export const saveMemoryMeta = (meta: ChatMemoryMeta): void => {
+  write(MEMORY_META_KEY, meta);
+};
+
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const isBlockedKey = (key: string): boolean => BLOCKED_KEYS.has(key) || key in Object.prototype;
 
@@ -304,9 +359,25 @@ export function applyMemoryUpdate(memory: ChatMemory, update: MemoryUpdate): Cha
   return Object.fromEntries(entries.filter(([key]) => CORE_KEYS.has(key) || excess-- <= 0));
 }
 
+export function applyMemoryUpdateWithMeta(
+  memory: ChatMemory,
+  meta: ChatMemoryMeta,
+  update: MemoryUpdate,
+  source: MemorySource,
+  now?: number
+): { memory: ChatMemory; meta: ChatMemoryMeta; changedKeys: string[] } {
+  return mergeMemoryWithProvenance(memory, meta, update, source, normalizeMemoryKey, {
+    maxItems: MAX_MEMORY_ITEMS,
+    coreKeys: CORE_KEYS,
+    now,
+  });
+}
+
 export function clearChatData(): void {
   try {
-    [LEGACY_CHAT_KEY, SESSIONS_KEY, MEMORY_KEY].forEach((k) => localStorage.removeItem(k));
+    [LEGACY_CHAT_KEY, SESSIONS_KEY, MEMORY_KEY, MEMORY_META_KEY].forEach((k) =>
+      localStorage.removeItem(k)
+    );
   } catch {
     // Ignore storage errors
   }

@@ -42,7 +42,12 @@ import {
   getSortedExceptionDates,
   removeDateException,
   resolveScheduleForDate,
+  type ApplyResult,
 } from './utils/scheduleExceptions';
+import {
+  applyExamPlanToAppState,
+  applyRoutineDaysToAppState,
+} from './utils/examApplyEngine';
 import {
   ChatMessage,
   ExamPlanProposal,
@@ -50,12 +55,16 @@ import {
 } from './components/RoutineAssistantChat';
 import {
   applyMemoryUpdate,
+  applyMemoryUpdateWithMeta,
   loadMemory,
+  loadMemoryMeta,
   loadSessions,
   newSessionId,
   saveMemory,
+  saveMemoryMeta,
   saveSessions,
   type ChatMemory,
+  type ChatMemoryMeta,
   type ChatSession,
 } from './utils/chatStore';
 import { ExamPlanModal } from './components/ExamPlanModal';
@@ -1182,6 +1191,7 @@ export default function App() {
   const [sessions, setSessions] = useState<ChatSession<ChatMessage>[]>(() => loadSessions<ChatMessage>());
   const [activeId, setActiveId] = useState(() => sessions[0]?.id || newSessionId());
   const [memory, setMemory] = useState<ChatMemory>(() => loadMemory());
+  const [memoryMeta, setMemoryMeta] = useState<ChatMemoryMeta>(() => loadMemoryMeta(loadMemory()));
   const [memoryNote, setMemoryNote] = useState('');
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
 
@@ -1192,6 +1202,10 @@ export default function App() {
   useEffect(() => {
     saveMemory(memory);
   }, [memory]);
+
+  useEffect(() => {
+    saveMemoryMeta(memoryMeta);
+  }, [memoryMeta]);
 
   // Optional Firebase Cloud Sync (offline-first: app never blocks on login)
   const {
@@ -1213,6 +1227,8 @@ export default function App() {
   const cloudSyncPausedAfterClearRef = useRef(false);
   const memoryRef = useRef(memory);
   memoryRef.current = memory;
+  const memoryMetaRef = useRef(memoryMeta);
+  memoryMetaRef.current = memoryMeta;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
 
@@ -1242,6 +1258,7 @@ export default function App() {
 
         let baseState = stateRef.current;
         let baseMemory = memoryRef.current;
+        let baseMemoryMeta = memoryMetaRef.current;
         let baseSessions = sessionsRef.current;
 
         if (transition === 'switch_account') {
@@ -1249,12 +1266,14 @@ export default function App() {
             stashAccountSnapshot(previousOwnerUid, {
               state: stateRef.current,
               memory: memoryRef.current,
+              memoryMeta: memoryMetaRef.current,
               sessions: sessionsRef.current,
             });
           }
           const incomingSnapshot = loadAccountSnapshot<ChatMessage>(activeUser.uid);
           baseState = incomingSnapshot ? incomingSnapshot.state : createEmptyAppState();
           baseMemory = incomingSnapshot ? incomingSnapshot.memory : {};
+          baseMemoryMeta = incomingSnapshot?.memoryMeta || loadMemoryMeta(baseMemory);
           baseSessions = incomingSnapshot ? incomingSnapshot.sessions : [];
         }
 
@@ -1309,6 +1328,16 @@ export default function App() {
           hydrationDoneRef.current = true;
           setState(mergedState);
           setMemory(mergedMemory);
+          setMemoryMeta(() => {
+            const nextMetaEntries: ChatMemoryMeta = { ...baseMemoryMeta };
+            const now = Date.now();
+            for (const key of Object.keys(mergedMemory)) {
+              if (!nextMetaEntries[key]) {
+                nextMetaEntries[key] = { source: 'manual', updatedAt: now };
+              }
+            }
+            return nextMetaEntries;
+          });
           setSessions(mergedSessions);
           if (transition === 'switch_account') {
             setActiveId(mergedSessions[0]?.id || newSessionId());
@@ -1455,7 +1484,14 @@ export default function App() {
     const value = memoryNote.trim();
     if (!value) return;
     const key = `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-    setMemory((prev) => applyMemoryUpdate(prev, { set: { [key]: value } }));
+    const merged = applyMemoryUpdateWithMeta(
+      memoryRef.current,
+      memoryMetaRef.current,
+      { set: { [key]: value } },
+      'manual'
+    );
+    setMemory(merged.memory);
+    setMemoryMeta(merged.meta);
     setMemoryNote('');
     showToast('Saved to memory');
   };
@@ -1473,45 +1509,36 @@ export default function App() {
     showToast('Chat deleted');
   };
 
-  const applyRoutineDays = useCallback((days: DayPlanData[]) => {
-    if (days.length === 0) return;
-    const { appliedRecurring, appliedExceptions } = applyRoutineUpdates(
-      undefined,
-      undefined,
-      days
-    );
-    if (appliedRecurring.length === 0 && appliedExceptions.length === 0) return;
+  const applyRoutineDays = useCallback((days: DayPlanData[]): ApplyResult => {
+    const { result } = applyRoutineDaysToAppState(stateRef.current, days);
+    if (!result.ok) {
+      showToast(result.error || 'Could not apply routine update.');
+      return result;
+    }
 
-    setState((prev) => {
-      const merged = applyRoutineUpdates(
-        prev.customWeeklySystem,
-        prev.scheduleExceptions,
-        days
-      );
-      return {
-        ...prev,
-        customWeeklySystem: merged.customWeeklySystem,
-        scheduleExceptions: merged.scheduleExceptions,
-      };
-    });
+    setState((prev) => applyRoutineDaysToAppState(prev, days).nextState);
 
-    if (appliedExceptions.length > 0 && appliedRecurring.length === 0) {
+    const firstException = days.find((d) => d && d.date && result.appliedKeys.includes(`date:${d.date.trim()}`));
+    const firstRecurring = days.find((d) => d && !d.date && result.appliedKeys.includes(d.key));
+
+    if (result.appliedExceptionCount > 0 && result.appliedRecurringCount === 0) {
       showToast(
-        appliedExceptions.length === 1 && appliedExceptions[0].date
-          ? `One-off schedule saved for ${fmtDate(appliedExceptions[0].date)} (${appliedExceptions[0].label} routine unchanged)`
-          : `Saved ${appliedExceptions.length} one-off date exceptions`
+        result.appliedExceptionCount === 1 && firstException?.date
+          ? `One-off schedule saved for ${fmtDate(firstException.date)} (${firstException.label} routine unchanged)`
+          : `Saved ${result.appliedExceptionCount} one-off date exceptions`
       );
-    } else if (appliedExceptions.length > 0 && appliedRecurring.length > 0) {
+    } else if (result.appliedExceptionCount > 0 && result.appliedRecurringCount > 0) {
       showToast(
-        `Updated ${appliedRecurring.length} weekly day${appliedRecurring.length === 1 ? '' : 's'} and ${appliedExceptions.length} one-off date${appliedExceptions.length === 1 ? '' : 's'}`
+        `Updated ${result.appliedRecurringCount} weekly day${result.appliedRecurringCount === 1 ? '' : 's'} and ${result.appliedExceptionCount} one-off date${result.appliedExceptionCount === 1 ? '' : 's'}`
       );
     } else {
       showToast(
-        appliedRecurring.length === 1
-          ? `${appliedRecurring[0].label} routine updated`
-          : `Updated routine for ${appliedRecurring.length} days`
+        result.appliedRecurringCount === 1 && firstRecurring
+          ? `${firstRecurring.label} routine updated`
+          : `Updated routine for ${result.appliedRecurringCount} days`
       );
     }
+    return result;
   }, [showToast]);
 
   const removeScheduleException = useCallback((dateISO: string) => {
@@ -2443,115 +2470,45 @@ export default function App() {
   );
 
   const applyAiExamPlan = useCallback(
-    (proposal: ExamPlanProposal) => {
-      const existingKeysBefore = new Set(
-        stateRef.current.tasks.map((t) => `${t.date}|${t.title.toLowerCase().trim()}`)
-      );
-      let addedCount = 0;
-      if (proposal.milestoneTasks.length > 0) {
-        for (const t of proposal.milestoneTasks) {
-          const key = `${t.date}|${t.title.toLowerCase().trim()}`;
-          if (!existingKeysBefore.has(key)) {
-            existingKeysBefore.add(key);
-            addedCount += 1;
-          }
-        }
-      }
+    (proposal: ExamPlanProposal): ApplyResult => {
       const baseId = Date.now();
-      const isLocal = proposal.examType === 'local';
-
-      setState((prev) => {
-        const nextTasks = [...prev.tasks];
-        if (proposal.milestoneTasks.length > 0) {
-          const existingKeys = new Set(
-            nextTasks.map((t) => `${t.date}|${t.title.toLowerCase().trim()}`)
-          );
-          proposal.milestoneTasks.forEach((t, idx) => {
-            const key = `${t.date}|${t.title.toLowerCase().trim()}`;
-            if (!existingKeys.has(key)) {
-              existingKeys.add(key);
-              nextTasks.push({
-                id: baseId + idx,
-                date: t.date,
-                ...(t.time ? { time: t.time } : {}),
-                subject: t.subject,
-                title: t.title,
-                duration: t.duration,
-                done: false,
-              });
-            }
-          });
-        }
-
-        if (isLocal) {
-          const nextSecondary: SecondaryExam[] = [...(prev.secondaryExams || [])];
-          const primarySubject =
-            proposal.exams[0]?.subject ||
-            (proposal.exams.length > 1 ? 'Multiple subjects' : 'General');
-          const syllabusSummary =
-            proposal.exams.length > 1
-              ? proposal.exams.map((p) => `${p.subject} (${p.date.slice(5)})`).join(', ')
-              : proposal.summary;
-
-          const dedupeKey = `${proposal.examName.toLowerCase().trim()}|${proposal.examStartDate}`;
-          const alreadyExists = nextSecondary.some(
-            (ex) => `${ex.title.toLowerCase().trim()}|${ex.date}` === dedupeKey
-          );
-          if (!alreadyExists) {
-            nextSecondary.push({
-              id: `sec-ai-${baseId}`,
-              title: proposal.examName,
-              date: proposal.examStartDate,
-              subject: primarySubject,
-              syllabus: syllabusSummary ? syllabusSummary.slice(0, 180) : undefined,
-              source: 'ai',
-              papers: proposal.exams,
-            });
-            nextSecondary.sort((a, b) => a.date.localeCompare(b.date));
-          }
-
-          return {
-            ...prev,
-            secondaryExams: nextSecondary,
-            tasks: nextTasks,
-          };
-        }
-
-        const routineMerged = applyRoutineUpdates(
-          prev.customWeeklySystem,
-          prev.scheduleExceptions,
-          proposal.days
-        );
-
-        return {
-          ...prev,
-          examName: proposal.examName,
-          examStartDate: proposal.examStartDate,
-          customExams: proposal.exams,
-          ...(proposal.phases.length > 0 ? { customPhases: proposal.phases } : {}),
-          ...(proposal.days.length > 0
-            ? {
-                customWeeklySystem: routineMerged.customWeeklySystem,
-                scheduleExceptions: routineMerged.scheduleExceptions,
-              }
-            : {}),
-          tasks: nextTasks,
-        };
-      });
-
-      if (isLocal) {
-        showToast(
-          addedCount > 0
-            ? `Added secondary test · ${addedCount} milestones · Main exam kept unchanged`
-            : `Added secondary test · Main exam kept unchanged`
-        );
-      } else {
-        showToast(
-          addedCount > 0
-            ? `${proposal.examName} plan applied · ${addedCount} milestones added`
-            : `${proposal.examName} plan applied across the app`
-        );
+      const { result } = applyExamPlanToAppState(stateRef.current, proposal, baseId);
+      if (!result.ok) {
+        showToast(result.error || 'Could not apply exam plan.');
+        return result;
       }
+
+      setState((prev) => applyExamPlanToAppState(prev, proposal, baseId).nextState);
+
+      const isLocal = proposal.examType === 'local';
+      if (isLocal) {
+        const parts: string[] = [
+          result.secondaryAdded ? 'Added secondary test' : 'Secondary test already saved',
+        ];
+        if (result.appliedExceptionCount > 0) {
+          parts.push(
+            `${result.appliedExceptionCount} prep day${result.appliedExceptionCount === 1 ? '' : 's'} saved`
+          );
+        }
+        if (result.addedTaskCount > 0) {
+          parts.push(
+            `${result.addedTaskCount} milestone${result.addedTaskCount === 1 ? '' : 's'} added`
+          );
+        }
+        parts.push('Main exam & weekly routine unchanged');
+        showToast(parts.join(' · '));
+      } else {
+        const parts: string[] = [`${proposal.examName} plan applied`];
+        if (result.addedTaskCount > 0) {
+          parts.push(`${result.addedTaskCount} milestones added`);
+        }
+        const totalDays = result.appliedRecurringCount + result.appliedExceptionCount;
+        if (totalDays > 0) {
+          parts.push(`${totalDays} schedule day${totalDays === 1 ? '' : 's'} saved`);
+        }
+        showToast(parts.join(' · '));
+      }
+      return result;
     },
     [showToast]
   );
@@ -2965,6 +2922,7 @@ export default function App() {
     setSessions([]);
     setActiveId(newSessionId());
     setMemory({});
+    setMemoryMeta({});
     setMemoryNote('');
     setConfirmDeleteChatId(null);
     setChatResetKey((n) => n + 1);
@@ -3897,6 +3855,8 @@ export default function App() {
             setActiveId={setActiveId}
             memory={memory}
             setMemory={setMemory}
+            memoryMeta={memoryMeta}
+            setMemoryMeta={setMemoryMeta}
             examContext={chatExamContext}
             upcomingTasks={chatUpcomingTasks}
             recentSessions={chatRecentSessions}
@@ -4187,13 +4147,31 @@ export default function App() {
                     <input
                       value={value}
                       maxLength={200}
-                      onChange={(e) => setMemory((prev) => ({ ...prev, [key]: e.target.value }))}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMemory((prev) => ({ ...prev, [key]: val }));
+                        setMemoryMeta((prev) => ({
+                          ...prev,
+                          [key]: { source: 'manual', updatedAt: Date.now() },
+                        }));
+                      }}
                       onBlur={(e) => {
                         const trimmed = e.target.value.trim();
                         if (!trimmed) {
-                          setMemory((prev) => applyMemoryUpdate(prev, { remove: [key] }));
+                          const merged = applyMemoryUpdateWithMeta(
+                            memoryRef.current,
+                            memoryMetaRef.current,
+                            { remove: [key] },
+                            'manual'
+                          );
+                          setMemory(merged.memory);
+                          setMemoryMeta(merged.meta);
                         } else if (trimmed !== e.target.value) {
                           setMemory((prev) => ({ ...prev, [key]: trimmed }));
+                          setMemoryMeta((prev) => ({
+                            ...prev,
+                            [key]: { source: 'manual', updatedAt: Date.now() },
+                          }));
                         }
                       }}
                     />
@@ -4201,7 +4179,16 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-btn danger"
-                    onClick={() => setMemory((prev) => applyMemoryUpdate(prev, { remove: [key] }))}
+                    onClick={() => {
+                      const merged = applyMemoryUpdateWithMeta(
+                        memoryRef.current,
+                        memoryMetaRef.current,
+                        { remove: [key] },
+                        'manual'
+                      );
+                      setMemory(merged.memory);
+                      setMemoryMeta(merged.meta);
+                    }}
                     aria-label={`Forget ${memoryLabel(key)}`}
                   >
                     <Trash2 size={16} aria-hidden="true" />

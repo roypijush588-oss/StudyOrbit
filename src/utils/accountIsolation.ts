@@ -1,9 +1,10 @@
-import type { ChatMemory, ChatSession, StoredMessage } from './chatStore';
+import type { ChatMemory, ChatMemoryMeta, ChatSession, StoredMessage } from './chatStore';
 import { createEmptyAppState, normalizeAppState, type AppState } from './storage';
 
 export const CLOUD_OWNER_KEY = 'studyorbit-cloud-owner-uid';
 const ACCOUNT_STATE_PREFIX = 'studyorbit-account-state-v1:';
 const ACCOUNT_MEMORY_PREFIX = 'studyorbit-account-memory-v1:';
+const ACCOUNT_MEMORY_META_PREFIX = 'studyorbit-account-memory-meta-v1:';
 const ACCOUNT_CHATS_PREFIX = 'studyorbit-account-chats-v1:';
 
 export interface StorageLike {
@@ -67,6 +68,7 @@ export function clearStoredCloudOwnerUid(storage: StorageLike | null = getDefaul
 export interface AccountSnapshot<M extends StoredMessage = StoredMessage> {
   state: AppState;
   memory: ChatMemory;
+  memoryMeta?: ChatMemoryMeta;
   sessions: ChatSession<M>[];
 }
 
@@ -80,6 +82,9 @@ export function stashAccountSnapshot<M extends StoredMessage>(
   try {
     storage.setItem(`${ACCOUNT_STATE_PREFIX}${safeUid}`, JSON.stringify(snapshot.state));
     storage.setItem(`${ACCOUNT_MEMORY_PREFIX}${safeUid}`, JSON.stringify(snapshot.memory));
+    if (snapshot.memoryMeta) {
+      storage.setItem(`${ACCOUNT_MEMORY_META_PREFIX}${safeUid}`, JSON.stringify(snapshot.memoryMeta));
+    }
     storage.setItem(`${ACCOUNT_CHATS_PREFIX}${safeUid}`, JSON.stringify(snapshot.sessions));
   } catch {
     // Best-effort stash; cloud copy remains authoritative when online.
@@ -95,6 +100,7 @@ export function loadAccountSnapshot<M extends StoredMessage = StoredMessage>(
   try {
     const rawState = storage.getItem(`${ACCOUNT_STATE_PREFIX}${safeUid}`);
     const rawMem = storage.getItem(`${ACCOUNT_MEMORY_PREFIX}${safeUid}`);
+    const rawMemMeta = storage.getItem(`${ACCOUNT_MEMORY_META_PREFIX}${safeUid}`);
     const rawChats = storage.getItem(`${ACCOUNT_CHATS_PREFIX}${safeUid}`);
     if (rawState === null && rawMem === null && rawChats === null) {
       return null;
@@ -109,6 +115,14 @@ export function loadAccountSnapshot<M extends StoredMessage = StoredMessage>(
           )
         : {};
 
+    let memoryMeta: ChatMemoryMeta | undefined;
+    if (rawMemMeta) {
+      const parsedMeta = JSON.parse(rawMemMeta);
+      if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+        memoryMeta = parsedMeta as ChatMemoryMeta;
+      }
+    }
+
     const parsedChats = rawChats ? JSON.parse(rawChats) : [];
     const sessions: ChatSession<M>[] = Array.isArray(parsedChats)
       ? parsedChats
@@ -122,6 +136,7 @@ export function loadAccountSnapshot<M extends StoredMessage = StoredMessage>(
     return {
       state: parsedState || createEmptyAppState(),
       memory,
+      ...(memoryMeta ? { memoryMeta } : {}),
       sessions,
     };
   } catch {
